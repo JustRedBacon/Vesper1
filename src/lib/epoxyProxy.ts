@@ -1,12 +1,22 @@
-import EpoxyTransport from '@mercuryworkshop/epoxy-transport';
+import EpoxyTransport, { epoxyInfo } from '@mercuryworkshop/epoxy-transport';
 import type { ProxySettings, SearchEngineId } from '../types/preferences';
+
+export const DEFAULT_PUBLIC_WISP_URL = 'wss://wisp.mercurywork.shop/';
+export const EPOXY_TLS_VERSION = epoxyInfo?.version || '2.1';
 
 export interface ProxyLoadResult {
   transport: 'epoxy-tls' | 'http-proxy';
+  wispEndpoint?: string;
   finalUrl: string;
   title?: string;
   srcDoc?: string;
   iframeSrc?: string;
+}
+
+export interface ProxyRequestOptions {
+  method?: 'GET' | 'POST';
+  body?: string | null;
+  contentType?: string;
 }
 
 export interface ProxyServerInfo {
@@ -52,7 +62,10 @@ export async function getProxyServerInfo(): Promise<ProxyServerInfo> {
   return { epoxyTls: true, wispAvailable: false, wispPath: '/wisp/' };
 }
 
-export function resolveWispUrl(customWispUrl?: string): string {
+export function resolveWispUrl(
+  customWispUrl?: string,
+  serverInfo?: ProxyServerInfo,
+): string {
   const trimmed = (customWispUrl || '').trim();
   if (trimmed) {
     let normalized = trimmed;
@@ -67,6 +80,9 @@ export function resolveWispUrl(customWispUrl?: string): string {
         : `wss://${normalized}`;
     }
     return normalized.endsWith('/') ? normalized : `${normalized}/`;
+  }
+  if (serverInfo && !serverInfo.wispAvailable) {
+    return DEFAULT_PUBLIC_WISP_URL;
   }
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}/wisp/`;
@@ -119,9 +135,10 @@ async function getEpoxyClient(wispUrl: string): Promise<EpoxyTransport> {
   const initPromise = (async () => {
     const client = new EpoxyTransport({
       wisp: wispUrl,
+      wisp_v2: false,
       redirect_limit: 5,
     });
-    await withTimeout(client.init(), 4500, 'Epoxy TLS init timeout');
+    await withTimeout(client.init(), 5000, 'Epoxy TLS init timeout');
     return client;
   })();
 
@@ -171,6 +188,23 @@ function toSubresourceProxy(rawTarget: string, base: URL): string {
   } catch {
     return trimmed;
   }
+}
+
+function extractMetaRefreshTarget(html: string, base: URL): URL | null {
+  if (html.length > 12_000) return null;
+  const match = html.match(
+    /<meta\b[^>]*http-equiv=["']refresh["'][^>]*content=["']\s*\d+\s*;\s*url=([^"']+)["'][^>]*>/i,
+  );
+  if (!match?.[1]) return null;
+  try {
+    const resolved = new URL(match[1].replace(/&amp;/gi, '&').trim(), base);
+    if (resolved.protocol === 'http:' || resolved.protocol === 'https:') {
+      return resolved;
+    }
+  } catch {
+    // Ignore invalid meta refresh URL
+  }
+  return null;
 }
 
 function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: string } {
@@ -272,19 +306,36 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
       ? decodeURIComponent(rawAction.split("/api/proxy?url=")[1])
       : toAbs(rawAction);
     var method = (form.getAttribute("method") || "GET").toUpperCase();
-    if (method === "GET") {
-      ev.preventDefault();
-      try {
+    ev.preventDefault();
+    try {
+      var fd = new FormData(form);
+      if (method === "POST") {
+        var params = new URLSearchParams();
+        fd.forEach(function (v, k) {
+          if (typeof v === "string") params.append(k, v);
+        });
+        window.parent.postMessage({
+          type: "vesper-proxy-nav",
+          url: actionAbs,
+          method: "POST",
+          formBody: params.toString(),
+          title: "",
+          navigate: true
+        }, "*");
+      } else {
         var target = new URL(actionAbs);
-        var fd = new FormData(form);
         fd.forEach(function (v, k) {
           if (typeof v === "string") target.searchParams.set(k, v);
         });
-        window.parent.postMessage({ type: "vesper-proxy-nav", url: target.href, title: "", navigate: true }, "*");
-      } catch (e) {}
-    } else {
-      form.setAttribute("action", toProxied(actionAbs));
-    }
+        window.parent.postMessage({
+          type: "vesper-proxy-nav",
+          url: target.href,
+          method: "GET",
+          title: "",
+          navigate: true
+        }, "*");
+      }
+    } catch (e) {}
   }, true);
   if (window.fetch) {
     var origFetch = window.fetch.bind(window);
@@ -322,6 +373,13 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
       (_m, pre, targetUrl, post) =>
         `<meta${pre}${toSubresourceProxy(targetUrl, effectiveBase)}${post}>`,
     )
+    .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, open, css, close) => {
+      const rewrittenCss = String(css).replace(
+        /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi,
+        (_u, q, assetUrl) => `url(${q}${toSubresourceProxy(assetUrl, effectiveBase)}${q})`,
+      );
+      return `${open}${rewrittenCss}${close}`;
+    })
     .replace(/\b(href|src|action|poster|data-src)=["']([^"']+)["']/gi, (_m, attr, val) => {
       const next = toSubresourceProxy(val, effectiveBase);
       return `${attr}="${next}"`;
@@ -351,27 +409,74 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
 export async function loadUrlViaProxy(
   targetUrl: string,
   settings: ProxySettings,
+  reqOpts: ProxyRequestOptions = {},
 ): Promise<ProxyLoadResult> {
+  const method = reqOpts.method || 'GET';
   const httpFallbackSrc = `/api/proxy?url=${encodeURIComponent(targetUrl)}`;
 
-  if (settings.mode === 'http') {
+  const executeHttpFallback = async (): Promise<ProxyLoadResult> => {
+    if (method === 'POST') {
+      const resp = await fetch(httpFallbackSrc, {
+        method: 'POST',
+        headers: {
+          'content-type': reqOpts.contentType || 'application/x-www-form-urlencoded',
+        },
+        body: reqOpts.body || '',
+      });
+      const finalUrl = resp.headers.get('x-vesper-proxied-url') || targetUrl;
+      const html = await resp.text();
+      return {
+        transport: 'http-proxy',
+        finalUrl,
+        srcDoc: html,
+      };
+    }
     return {
       transport: 'http-proxy',
       finalUrl: targetUrl,
       iframeSrc: httpFallbackSrc,
     };
+  };
+
+  if (settings.mode === 'http') {
+    return await executeHttpFallback();
   }
 
   const info = await getProxyServerInfo();
-  const hasCustomWisp = Boolean(settings.wispUrl.trim());
-  const canTryEpoxy = info.wispAvailable || hasCustomWisp || settings.mode === 'epoxy';
+  const wispUrl = resolveWispUrl(settings.wispUrl, info);
 
-  if (canTryEpoxy) {
-    const wispUrl = resolveWispUrl(settings.wispUrl);
-    try {
-      const client = await getEpoxyClient(wispUrl);
-      let currentUrl = new URL(targetUrl);
-      let response = await withTimeout(
+  try {
+    const client = await getEpoxyClient(wispUrl);
+    let currentUrl = new URL(targetUrl);
+    const baseHeaders: [string, string][] = [
+      ['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'],
+      ['accept-language', 'en-US,en;q=0.9'],
+    ];
+    if (method === 'POST') {
+      baseHeaders.push([
+        'content-type',
+        reqOpts.contentType || 'application/x-www-form-urlencoded',
+      ]);
+    }
+
+    let response = await withTimeout(
+      client.request(
+        currentUrl,
+        method,
+        method === 'POST' ? (reqOpts.body ?? '') : null,
+        baseHeaders,
+        undefined,
+      ),
+      7000,
+      'Epoxy TLS request timeout',
+    );
+
+    let hops = 0;
+    while (response.status >= 300 && response.status < 400 && hops < 5) {
+      const loc = getHeaderValue(response.headers, 'location');
+      if (!loc) break;
+      currentUrl = new URL(loc, currentUrl);
+      response = await withTimeout(
         client.request(
           currentUrl,
           'GET',
@@ -382,16 +487,25 @@ export async function loadUrlViaProxy(
           ],
           undefined,
         ),
-        6000,
-        'Epoxy TLS request timeout',
+        7000,
+        'Epoxy TLS redirect timeout',
       );
+      hops++;
+    }
 
-      let hops = 0;
-      while (response.status >= 300 && response.status < 400 && hops < 5) {
-        const loc = getHeaderValue(response.headers, 'location');
-        if (!loc) break;
-        currentUrl = new URL(loc, currentUrl);
-        response = await withTimeout(
+    const contentType = getHeaderValue(response.headers, 'content-type').toLowerCase();
+    if (
+      contentType.includes('text/html') ||
+      contentType.includes('application/xhtml') ||
+      !contentType
+    ) {
+      let rawHtml = await readTransferrableText(response.body);
+      let metaHops = 0;
+      while (metaHops < 3) {
+        const metaTarget = extractMetaRefreshTarget(rawHtml, currentUrl);
+        if (!metaTarget) break;
+        currentUrl = metaTarget;
+        const nextResp = await withTimeout(
           client.request(
             currentUrl,
             'GET',
@@ -402,45 +516,40 @@ export async function loadUrlViaProxy(
             ],
             undefined,
           ),
-          6000,
-          'Epoxy TLS redirect timeout',
+          7000,
+          'Epoxy TLS meta-redirect timeout',
         );
-        hops++;
+        rawHtml = await readTransferrableText(nextResp.body);
+        metaHops++;
       }
 
-      const contentType = getHeaderValue(response.headers, 'content-type').toLowerCase();
-      if (contentType.includes('text/html') || contentType.includes('application/xhtml') || !contentType) {
-        const rawHtml = await readTransferrableText(response.body);
-        if (rawHtml.trim()) {
-          const { html, title } = rewriteEpoxyHtml(rawHtml, currentUrl);
-          return {
-            transport: 'epoxy-tls',
-            finalUrl: currentUrl.href,
-            title,
-            srcDoc: html,
-          };
-        }
+      if (rawHtml.trim()) {
+        const { html, title } = rewriteEpoxyHtml(rawHtml, currentUrl);
+        return {
+          transport: 'epoxy-tls',
+          wispEndpoint: wispUrl,
+          finalUrl: currentUrl.href,
+          title,
+          srcDoc: html,
+        };
       }
+    }
 
-      return {
-        transport: 'epoxy-tls',
-        finalUrl: currentUrl.href,
-        iframeSrc: `/api/proxy?url=${encodeURIComponent(currentUrl.href)}`,
-      };
-    } catch (err) {
-      epoxyClients.delete(wispUrl);
-      if (settings.mode === 'epoxy') {
-        const msg = err instanceof Error ? err.message : 'Unable to reach Wisp server';
-        throw new Error(
-          `Epoxy TLS connection to ${wispUrl} failed (${msg}). Set a reachable wss://.../wisp/ URL in Settings or switch Proxy Mode to Auto.`,
-        );
-      }
+    return {
+      transport: 'epoxy-tls',
+      wispEndpoint: wispUrl,
+      finalUrl: currentUrl.href,
+      iframeSrc: `/api/proxy?url=${encodeURIComponent(currentUrl.href)}`,
+    };
+  } catch (err) {
+    epoxyClients.delete(wispUrl);
+    if (settings.mode === 'epoxy') {
+      const msg = err instanceof Error ? err.message : 'Unable to reach Wisp server';
+      throw new Error(
+        `Epoxy TLS connection to ${wispUrl} failed (${msg}). Set a reachable wss://.../wisp/ URL in Settings or switch Proxy Mode to Auto.`,
+      );
     }
   }
 
-  return {
-    transport: 'http-proxy',
-    finalUrl: targetUrl,
-    iframeSrc: httpFallbackSrc,
-  };
+  return await executeHttpFallback();
 }

@@ -995,6 +995,13 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
       (_m, pre, targetUrl, post) =>
         `<meta${pre}${toProxyEndpoint(targetUrl, effectiveBase, proxyOrigin)}${post}>`,
     )
+    .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, open, css, close) => {
+      const rewrittenCss = String(css).replace(
+        /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi,
+        (_u, q, assetUrl) => `url(${q}${toProxyEndpoint(assetUrl, effectiveBase, proxyOrigin)}${q})`,
+      );
+      return `${open}${rewrittenCss}${close}`;
+    })
     .replace(/\b(href|src|action|poster|data-src)=["']([^"']+)["']/gi, (_m, attr, val) => {
       const next = toProxyEndpoint(val, effectiveBase, proxyOrigin);
       return `${attr}="${next}"`;
@@ -1132,8 +1139,65 @@ export function createApp() {
         res.setHeader("X-Vesper-Proxied-Url", currentUrl.href);
 
         if (lowerCt.includes("text/html") || lowerCt.includes("application/xhtml")) {
-          const text = await upstream.text();
-          res.status(upstream.status);
+          let text = await upstream.text();
+          let statusCode = upstream.status;
+
+          // If DuckDuckGo blocks a shared cloud IP (e.g. Vercel 202 bot challenge), retry Lite or present clean fallback
+          if (
+            currentUrl.hostname.endsWith("duckduckgo.com") &&
+            (statusCode === 202 ||
+              (text.includes("email us") && text.includes("anonymized error code")))
+          ) {
+            const qParam =
+              currentUrl.searchParams.get("q") ||
+              (method === "POST" && Buffer.isBuffer(req.body) && req.body.length > 0
+                ? new URLSearchParams(Buffer.from(req.body).toString("utf8")).get("q") || ""
+                : "");
+            if (qParam && currentUrl.hostname !== "lite.duckduckgo.com") {
+              try {
+                const liteUrl = new URL(
+                  `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(qParam)}`,
+                );
+                const liteResp = await fetch(liteUrl.href, {
+                  headers: {
+                    "user-agent":
+                      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+                    "accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+                    "accept-language": "en-US,en;q=0.9",
+                  },
+                });
+                const liteHtml = await liteResp.text();
+                if (
+                  liteResp.ok &&
+                  !liteHtml.includes("anonymized error code")
+                ) {
+                  currentUrl = liteUrl;
+                  text = liteHtml;
+                  statusCode = liteResp.status;
+                }
+              } catch {
+                // Fall through to helpful HTML notice
+              }
+            }
+
+            if (
+              statusCode === 202 ||
+              text.includes("anonymized error code")
+            ) {
+              const encodedQuery = encodeURIComponent(qParam || "");
+              const wikiUrl = qParam
+                ? `https://en.wikipedia.org/w/index.php?search=${encodedQuery}`
+                : "https://en.wikipedia.org/";
+              const altHtml = `<!doctype html><html><head><meta charset="utf-8"><title>Search Notice</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#100f1a;color:#eceaf8;font-family:system-ui,-apple-system,sans-serif;padding:24px}.card{max-width:460px;padding:28px;border-radius:18px;border:1px solid rgba(255,255,255,.14);background:rgba(26,24,41,.9);text-align:center}h2{margin:0 0 10px;font-size:18px}p{margin:0 0 18px;font-size:13px;line-height:1.55;color:#a8a4c2}a{display:inline-block;margin:4px;padding:9px 16px;border-radius:10px;background:rgba(167,139,250,.22);border:1px solid rgba(196,181,253,.4);color:#fff;text-decoration:none;font-size:13px;font-weight:500}</style></head>
+<body><div class="card"><h2>DuckDuckGo blocked this server IP</h2><p>Switch Transport Mode to Auto (Epoxy TLS) in Settings or search using another site below.</p><a href="${wikiUrl}">Search Wikipedia</a><a href="https://archive.org/">Internet Archive</a></div></body></html>`;
+              res.status(200);
+              res.setHeader("Content-Type", "text/html; charset=utf-8");
+              return res.send(rewriteProxyHtml(altHtml, currentUrl, proxyOrigin));
+            }
+          }
+
+          res.status(statusCode);
           res.setHeader("Content-Type", "text/html; charset=utf-8");
           return res.send(rewriteProxyHtml(text, currentUrl, proxyOrigin));
         }

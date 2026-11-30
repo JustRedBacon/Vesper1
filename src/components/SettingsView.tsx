@@ -340,7 +340,7 @@ export function SettingsView({
               {serverInfo
                 ? serverInfo.wispAvailable
                   ? 'Built-in /wisp/ WebSocket server is active on this host.'
-                  : 'Serverless runtime detected — enter a wss://.../wisp/ URL below for direct Epoxy TLS, or use Auto fallback.'
+                  : 'Serverless runtime detected — Auto mode connects Epoxy TLS via wss://wisp.mercurywork.shop/, or set a custom wss://.../wisp/ URL below.'
                 : ''}
             </p>
           </div>
@@ -366,7 +366,7 @@ export function SettingsView({
                 type="text"
                 value={wispInput}
                 onChange={(e) => setWispInput(e.target.value)}
-                placeholder="Default: built-in /wisp/ (or wss://example.com/wisp/)"
+                placeholder="Default: /wisp/ (or wss://wisp.mercurywork.shop/ on Vercel)"
                 className="flex-1 h-10 px-3.5 rounded-xl bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8480a1] focus:outline-none focus:border-violet-300/50"
               />
               <motion.button

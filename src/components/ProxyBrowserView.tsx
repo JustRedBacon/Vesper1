@@ -14,9 +14,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  EPOXY_TLS_VERSION,
   loadUrlViaProxy,
   resolveInputToUrl,
   type ProxyLoadResult,
+  type ProxyRequestOptions,
 } from '../lib/epoxyProxy';
 import type { ProxySettings } from '../types/preferences';
 
@@ -70,11 +72,11 @@ export function ProxyBrowserView({
   }, [loading, currentUrl]);
 
   const performLoad = useCallback(
-    async (targetUrl: string) => {
+    async (targetUrl: string, reqOpts?: ProxyRequestOptions) => {
       setLoading(true);
       setErrorMsg(null);
       try {
-        const result = await loadUrlViaProxy(targetUrl, proxySettings);
+        const result = await loadUrlViaProxy(targetUrl, proxySettings, reqOpts);
         setPageState(result);
         setAddressInput(result.finalUrl);
         try {
@@ -95,7 +97,7 @@ export function ProxyBrowserView({
   );
 
   const navigateTo = useCallback(
-    (rawInput: string) => {
+    (rawInput: string, reqOpts?: ProxyRequestOptions) => {
       const targetUrl = resolveInputToUrl(rawInput, proxySettings.searchEngine);
       setHistory((prev) => {
         const next = [...prev.slice(0, historyIndex + 1), targetUrl];
@@ -103,7 +105,7 @@ export function ProxyBrowserView({
         return next;
       });
       setAddressInput(targetUrl);
-      void performLoad(targetUrl);
+      void performLoad(targetUrl, reqOpts);
     },
     [historyIndex, performLoad, proxySettings.searchEngine],
   );
@@ -121,12 +123,24 @@ export function ProxyBrowserView({
         return;
       }
       const data = event.data as
-        | { type?: string; url?: string; title?: string; navigate?: boolean }
+        | {
+            type?: string;
+            url?: string;
+            title?: string;
+            navigate?: boolean;
+            method?: 'GET' | 'POST';
+            formBody?: string;
+          }
         | undefined;
       if (!data || data.type !== 'vesper-proxy-nav' || !data.url) return;
 
       if (data.navigate) {
-        navigateTo(data.url);
+        navigateTo(
+          data.url,
+          data.method === 'POST'
+            ? { method: 'POST', body: data.formBody || '' }
+            : undefined,
+        );
       } else {
         setAddressInput(data.url);
         try {
@@ -251,7 +265,14 @@ export function ProxyBrowserView({
 
           <div className="flex items-center gap-1.5 shrink-0">
             {pageState && (
-              <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-medium text-[#b4b0cd] px-2">
+              <span
+                title={
+                  pageState.wispEndpoint
+                    ? `Epoxy TLS v${EPOXY_TLS_VERSION} via ${pageState.wispEndpoint}`
+                    : 'Server HTTP Proxy'
+                }
+                className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-medium text-[#b4b0cd] px-2"
+              >
                 <ShieldCheck className="w-3.5 h-3.5 text-violet-300" aria-hidden="true" />
                 {pageState.transport === 'epoxy-tls' ? 'Epoxy TLS' : 'Server Proxy'}
               </span>

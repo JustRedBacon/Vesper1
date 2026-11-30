@@ -6,6 +6,10 @@ import net from "node:net";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
+import zlib from "node:zlib";
+
+const gzipAsync = promisify(zlib.gzip);
 
 const REPO_RAW_BASE = "https://raw.githubusercontent.com/55gms/55GMS/main/static";
 const ASSETS_CDN_BASE =
@@ -827,25 +831,51 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
     } catch (e) {}
     return "";
   }
+  function stripOwnOrigin(u) {
+    if (!u || typeof u !== "string") return u;
+    if (u.indexOf("/api/proxy?url=") !== -1) return u;
+    var prefix = getOriginPrefix();
+    if (prefix && u.indexOf(prefix + "/") === 0) {
+      return u.slice(prefix.length);
+    }
+    try {
+      if (window.location.origin && window.location.origin !== "null" && u.indexOf(window.location.origin + "/") === 0) {
+        return u.slice(window.location.origin.length);
+      }
+    } catch (e) {}
+    if (u.indexOf("about:srcdoc") === 0) {
+      return u.slice("about:srcdoc".length) || "/";
+    }
+    return u;
+  }
   function toAbs(u) {
-    try { return new URL(u, BASE_URL).href; } catch (e) { return u; }
+    try { return new URL(stripOwnOrigin(u), BASE_URL).href; } catch (e) { return u; }
   }
   function toProxied(u) {
     if (!u || typeof u !== "string") return u;
-    if (/^(#|javascript:|data:|blob:|mailto:|tel:)/i.test(u)) return u;
-    if (u.indexOf("/api/proxy?url=") !== -1) {
-      if (u.startsWith("/")) return getOriginPrefix() + u;
-      return u;
+    var trimmed = u.trim();
+    if (!trimmed || /^(#|javascript:|data:|blob:|mailto:|tel:|about:blank)/i.test(trimmed)) return u;
+    if (trimmed.indexOf("/api/proxy?url=") !== -1) {
+      if (trimmed.startsWith("/")) return getOriginPrefix() + trimmed;
+      return trimmed;
     }
     try {
-      var parsed = new URL(u, BASE_URL);
+      var parsed = new URL(stripOwnOrigin(trimmed), BASE_URL);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return u;
       return getOriginPrefix() + "/api/proxy?url=" + encodeURIComponent(parsed.href);
     } catch (e) {
       return u;
     }
   }
-  // Safe in-memory storage & cookie polyfills when running in an isolated sandbox origin
+  function rewriteSrcset(val) {
+    if (!val || typeof val !== "string") return val;
+    return val.split(",").map(function (part) {
+      var pieces = part.trim().split(/\\s+/);
+      if (!pieces[0]) return part;
+      pieces[0] = toProxied(pieces[0]);
+      return pieces.join(" ");
+    }).join(", ");
+  }
   function makeMemoryStorage() {
     var map = Object.create(null);
     return {
@@ -874,6 +904,21 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
     } catch (err) {}
   }
   try {
+    if (navigator && !navigator.serviceWorker) {
+      Object.defineProperty(navigator, "serviceWorker", {
+        value: {
+          register: function () { return Promise.resolve({ scope: BASE_URL, active: null, unregister: function () { return Promise.resolve(true); } }); },
+          getRegistration: function () { return Promise.resolve(undefined); },
+          getRegistrations: function () { return Promise.resolve([]); },
+          addEventListener: function () {},
+          removeEventListener: function () {},
+          ready: new Promise(function () {})
+        },
+        configurable: true
+      });
+    }
+  } catch (e) {}
+  try {
     var origPush = history.pushState.bind(history);
     var origReplace = history.replaceState.bind(history);
     history.pushState = function (s, t, u) {
@@ -889,6 +934,52 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
         try { window.parent.postMessage({ type: "vesper-proxy-nav", url: BASE_URL, title: document.title || "" }, "*"); } catch (e) {}
       }
       try { return origReplace(s, t, toProxied(typeof u === "string" ? u : BASE_URL)); } catch (e) {}
+    };
+  } catch (e) {}
+
+  // Intercept dynamic element URL setters (script.src, img.src, link.href, iframe.src, setAttribute)
+  try {
+    function patchUrlProp(Proto, prop) {
+      if (!Proto) return;
+      var desc = Object.getOwnPropertyDescriptor(Proto, prop);
+      if (!desc || !desc.set || !desc.get) return;
+      Object.defineProperty(Proto, prop, {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get: function () { return desc.get.call(this); },
+        set: function (val) { return desc.set.call(this, typeof val === "string" ? toProxied(val) : val); }
+      });
+    }
+    patchUrlProp(window.HTMLScriptElement && HTMLScriptElement.prototype, "src");
+    patchUrlProp(window.HTMLImageElement && HTMLImageElement.prototype, "src");
+    patchUrlProp(window.HTMLIFrameElement && HTMLIFrameElement.prototype, "src");
+    patchUrlProp(window.HTMLSourceElement && HTMLSourceElement.prototype, "src");
+    patchUrlProp(window.HTMLMediaElement && HTMLMediaElement.prototype, "src");
+    patchUrlProp(window.HTMLLinkElement && HTMLLinkElement.prototype, "href");
+    if (window.HTMLImageElement) {
+      var imgSrcset = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "srcset");
+      if (imgSrcset && imgSrcset.set && imgSrcset.get) {
+        Object.defineProperty(HTMLImageElement.prototype, "srcset", {
+          configurable: true,
+          enumerable: imgSrcset.enumerable,
+          get: function () { return imgSrcset.get.call(this); },
+          set: function (val) { return imgSrcset.set.call(this, rewriteSrcset(val)); }
+        });
+      }
+    }
+    var origSetAttr = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (name, value) {
+      var lower = String(name || "").toLowerCase();
+      if (typeof value === "string") {
+        if (lower === "src" || lower === "poster" || lower === "data-src" || lower === "action") {
+          value = toProxied(value);
+        } else if (lower === "srcset") {
+          value = rewriteSrcset(value);
+        } else if (lower === "href" && (this.tagName === "LINK" || this.tagName === "AREA")) {
+          value = toProxied(value);
+        }
+      }
+      return origSetAttr.call(this, name, value);
     };
   } catch (e) {}
 
@@ -948,6 +1039,8 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
     window.fetch = function (input, init) {
       if (typeof input === "string") {
         input = toProxied(input);
+      } else if (typeof URL !== "undefined" && input instanceof URL) {
+        input = toProxied(input.href);
       } else if (input && typeof Request !== "undefined" && input instanceof Request) {
         input = new Request(toProxied(input.url), input);
       }
@@ -960,6 +1053,16 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
       var args = Array.prototype.slice.call(arguments);
       if (typeof url === "string") args[1] = toProxied(url);
       return origOpen.apply(this, args);
+    };
+  }
+  if (navigator && navigator.sendBeacon) {
+    navigator.sendBeacon = function (url, data) {
+      try {
+        if (window.fetch) {
+          window.fetch(toProxied(String(url)), { method: "POST", body: data, keepalive: true }).catch(function () {});
+        }
+      } catch (e) {}
+      return true;
     };
   }
   window.open = function (u) {
@@ -1047,10 +1150,12 @@ export function createApp() {
     });
   });
 
-  app.options("/api/proxy", (_req: Request, res: Response) => {
+  app.options("/api/proxy", (req: Request, res: Response) => {
+    const reqHeaders = String(req.headers["access-control-request-headers"] || "*");
     res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", reqHeaders);
+    res.setHeader("Access-Control-Expose-Headers", "X-Vesper-Proxied-Url");
     res.status(204).end();
   });
 
@@ -1058,14 +1163,18 @@ export function createApp() {
     "/api/proxy",
     express.raw({ type: "*/*", limit: "2mb" }),
     async (req: Request, res: Response) => {
+      const reqCorsHeaders = String(req.headers["access-control-request-headers"] || "*");
       res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Access-Control-Allow-Headers", reqCorsHeaders);
+      res.setHeader("Access-Control-Expose-Headers", "X-Vesper-Proxied-Url");
+
       const rawTarget = String(req.query.url || "").trim();
       if (!rawTarget) {
         return res.status(400).json({ error: "Missing url query parameter" });
       }
 
       const method = req.method.toUpperCase();
-      if (method !== "GET" && method !== "HEAD" && method !== "POST") {
+      if (!["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(method)) {
         return res.status(405).json({ error: "Method not allowed" });
       }
 
@@ -1089,18 +1198,40 @@ export function createApp() {
           const headers: Record<string, string> = {
             "user-agent":
               "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-            "accept":
-              "text/html,application/xhtml+xml,application/xml;q=0.9,image/*,*/*;q=0.8",
+            "accept": String(
+              req.headers.accept ||
+                "text/html,application/xhtml+xml,application/xml;q=0.9,image/*,*/*;q=0.8",
+            ),
             "accept-language": "en-US,en;q=0.9",
-            "accept-encoding": "identity",
           };
-          if (hops === 0 && method === "POST" && req.headers["content-type"]) {
-            headers["content-type"] = String(req.headers["content-type"]);
+          if (hops === 0) {
+            if (req.headers["content-type"]) {
+              headers["content-type"] = String(req.headers["content-type"]);
+            }
+            if (req.headers.range) {
+              headers.range = String(req.headers.range);
+            }
+            for (const [hdrKey, hdrVal] of Object.entries(req.headers)) {
+              const lowerKey = hdrKey.toLowerCase();
+              if (
+                lowerKey.startsWith("x-") &&
+                !lowerKey.startsWith("x-forwarded-") &&
+                !lowerKey.startsWith("x-vercel-") &&
+                typeof hdrVal === "string"
+              ) {
+                headers[lowerKey] = hdrVal;
+              }
+            }
+            if (method === "POST" || method === "PUT" || method === "PATCH") {
+              headers.origin = currentUrl.origin;
+              headers.referer = `${currentUrl.origin}/`;
+            }
           }
 
           const hasBody =
             hops === 0 &&
-            method === "POST" &&
+            method !== "GET" &&
+            method !== "HEAD" &&
             Buffer.isBuffer(req.body) &&
             req.body.length > 0;
 
@@ -1134,6 +1265,31 @@ export function createApp() {
         const contentType =
           upstream.headers.get("content-type") || "application/octet-stream";
         const lowerCt = contentType.toLowerCase();
+        const acceptsGzip = String(req.headers["accept-encoding"] || "").includes("gzip");
+
+        const sendTextWithCompression = async (
+          statusCode: number,
+          ct: string,
+          payload: string,
+        ) => {
+          const buf = Buffer.from(payload, "utf8");
+          if (acceptsGzip && buf.length > 8192) {
+            const gz = await gzipAsync(buf);
+            if (!IS_VERCEL || gz.length <= 4_200_000) {
+              res.status(statusCode);
+              res.setHeader("Content-Type", ct);
+              res.setHeader("Content-Encoding", "gzip");
+              res.setHeader("Vary", "Accept-Encoding");
+              return res.send(gz);
+            }
+          }
+          if (IS_VERCEL && buf.length > 4_200_000) {
+            return res.redirect(302, currentUrl.href);
+          }
+          res.status(statusCode);
+          res.setHeader("Content-Type", ct);
+          return res.send(buf);
+        };
 
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("X-Vesper-Proxied-Url", currentUrl.href);
@@ -1191,28 +1347,70 @@ export function createApp() {
               const altHtml = `<!doctype html><html><head><meta charset="utf-8"><title>Search Notice</title>
 <style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#100f1a;color:#eceaf8;font-family:system-ui,-apple-system,sans-serif;padding:24px}.card{max-width:460px;padding:28px;border-radius:18px;border:1px solid rgba(255,255,255,.14);background:rgba(26,24,41,.9);text-align:center}h2{margin:0 0 10px;font-size:18px}p{margin:0 0 18px;font-size:13px;line-height:1.55;color:#a8a4c2}a{display:inline-block;margin:4px;padding:9px 16px;border-radius:10px;background:rgba(167,139,250,.22);border:1px solid rgba(196,181,253,.4);color:#fff;text-decoration:none;font-size:13px;font-weight:500}</style></head>
 <body><div class="card"><h2>DuckDuckGo blocked this server IP</h2><p>Switch Transport Mode to Auto (Epoxy TLS) in Settings or search using another site below.</p><a href="${wikiUrl}">Search Wikipedia</a><a href="https://archive.org/">Internet Archive</a></div></body></html>`;
-              res.status(200);
-              res.setHeader("Content-Type", "text/html; charset=utf-8");
-              return res.send(rewriteProxyHtml(altHtml, currentUrl, proxyOrigin));
+              return await sendTextWithCompression(
+                200,
+                "text/html; charset=utf-8",
+                rewriteProxyHtml(altHtml, currentUrl, proxyOrigin),
+              );
             }
           }
 
-          res.status(statusCode);
-          res.setHeader("Content-Type", "text/html; charset=utf-8");
-          return res.send(rewriteProxyHtml(text, currentUrl, proxyOrigin));
+          return await sendTextWithCompression(
+            statusCode,
+            "text/html; charset=utf-8",
+            rewriteProxyHtml(text, currentUrl, proxyOrigin),
+          );
         }
 
         if (lowerCt.includes("text/css")) {
           const css = await upstream.text();
-          res.status(upstream.status);
-          res.setHeader("Content-Type", "text/css; charset=utf-8");
-          return res.send(rewriteProxyCss(css, currentUrl, proxyOrigin));
+          return await sendTextWithCompression(
+            upstream.status,
+            "text/css; charset=utf-8",
+            rewriteProxyCss(css, currentUrl, proxyOrigin),
+          );
         }
 
-        const maxBytes = IS_VERCEL ? 3_500_000 : 12_000_000;
+        const isCompressibleText =
+          lowerCt.includes("javascript") ||
+          lowerCt.includes("ecmascript") ||
+          lowerCt.includes("json") ||
+          lowerCt.includes("svg") ||
+          lowerCt.includes("xml") ||
+          lowerCt.startsWith("text/");
+
+        if (isCompressibleText && method !== "HEAD") {
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          const maxRaw = IS_VERCEL ? 16_000_000 : 20_000_000;
+          if (buf.length > maxRaw) {
+            if (IS_VERCEL) return res.redirect(302, currentUrl.href);
+            return res.status(413).json({ error: "Proxied resource exceeds size limit" });
+          }
+          if (acceptsGzip && buf.length > 8192) {
+            const gz = await gzipAsync(buf);
+            if (!IS_VERCEL || gz.length <= 4_200_000) {
+              res.status(upstream.status);
+              res.setHeader("Content-Type", contentType);
+              res.setHeader("Content-Encoding", "gzip");
+              res.setHeader("Vary", "Accept-Encoding");
+              return res.send(gz);
+            }
+          }
+          if (IS_VERCEL && buf.length > 4_200_000) {
+            return res.redirect(302, currentUrl.href);
+          }
+          res.status(upstream.status);
+          res.setHeader("Content-Type", contentType);
+          return res.send(buf);
+        }
+
+        const maxBytes = IS_VERCEL ? 4_000_000 : 16_000_000;
         const contentLength = Number(upstream.headers.get("content-length") || 0);
         if (contentLength > maxBytes) {
           await upstream.body?.cancel().catch(() => {});
+          if (IS_VERCEL && (method === "GET" || method === "HEAD")) {
+            return res.redirect(302, currentUrl.href);
+          }
           return res.status(413).json({ error: "Proxied resource exceeds size limit" });
         }
 

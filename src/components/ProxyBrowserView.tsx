@@ -269,7 +269,9 @@ export function ProxyBrowserView({
                 title={
                   pageState.wispEndpoint
                     ? `Epoxy TLS v${EPOXY_TLS_VERSION} via ${pageState.wispEndpoint}`
-                    : 'Server HTTP Proxy'
+                    : pageState.fallbackReason
+                      ? `Server HTTP Proxy (Epoxy fallback: ${pageState.fallbackReason})`
+                      : 'Server HTTP Proxy'
                 }
                 className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-medium text-[#b4b0cd] px-2"
               >

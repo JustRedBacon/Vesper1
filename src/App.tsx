@@ -1,0 +1,458 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { HalftoneWaveCanvas } from './components/HalftoneWaveCanvas';
+import { LoadingScreen } from './components/LoadingScreen';
+import { TopTabBar, type WorkspaceTab } from './components/TopTabBar';
+import { BottomDock, type DockSection } from './components/BottomDock';
+import { HomeStage } from './components/HomeStage';
+import { GamesBrowserView } from './components/GamesBrowserView';
+import { GameTabPlayer } from './components/GameTabPlayer';
+import { SettingsView } from './components/SettingsView';
+import { WelcomeModal } from './components/WelcomeModal';
+import type { GameCategory, GameItem, GamesApiResponse } from './types/game';
+
+const FAVORITES_KEY = 'quasar.arcade.favorites.v1';
+const RECENT_KEY = 'quasar.arcade.recent.v1';
+const PINS_KEY = 'quasar.arcade.pins.v1';
+const NAME_KEY = 'quasar.arcade.userName.v1';
+const ONBOARDED_KEY = 'quasar.arcade.onboarded.v1';
+const CLOCK_24H_KEY = 'quasar.arcade.clock24h.v1';
+const WAVE_ANIM_KEY = 'quasar.arcade.waveAnim.v1';
+
+const DEFAULT_PINS = ['slope', '2048', 'retro-bowl', 'monkey-mart', 'polytrack'];
+
+function readStringArray(
+  key: string,
+  legacyKey: string,
+  fallback: string[],
+): string[] {
+  try {
+    const raw = localStorage.getItem(key) || localStorage.getItem(legacyKey);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string')
+      : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStringArray(key: string, val: string[]) {
+  try {
+    localStorage.setItem(key, JSON.stringify(val));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function readLegacyString(key: string, legacyKey: string): string {
+  return localStorage.getItem(key) || localStorage.getItem(legacyKey) || '';
+}
+
+export default function App() {
+  const [games, setGames] = useState<GameItem[]>([]);
+  const [categories, setCategories] = useState<{ name: GameCategory; count: number }[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [minSplashDone, setMinSplashDone] = useState(() => {
+    const hasQueryGame = new URLSearchParams(window.location.search).has('game');
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    return hasQueryGame || reduced;
+  });
+
+  const [tabs, setTabs] = useState<WorkspaceTab[]>([
+    { id: 'home-1', title: 'New tab', kind: 'home' },
+  ]);
+  const [activeTabId, setActiveTabId] = useState('home-1');
+  const [catalogSearchSeed, setCatalogSearchSeed] = useState('');
+
+  const [favorites, setFavorites] = useState<string[]>(() =>
+    readStringArray(FAVORITES_KEY, '55gms.arcade.favorites.v1', []),
+  );
+  const [recentSlugs, setRecentSlugs] = useState<string[]>(() =>
+    readStringArray(RECENT_KEY, '55gms.arcade.recent.v1', []),
+  );
+  const [pinnedSlugs, setPinnedSlugs] = useState<string[]>(() =>
+    readStringArray(PINS_KEY, '55gms.arcade.pins.v1', DEFAULT_PINS),
+  );
+
+  const [userName, setUserName] = useState<string>(() =>
+    readLegacyString(NAME_KEY, '55gms.arcade.userName.v1'),
+  );
+  const [showWelcome, setShowWelcome] = useState<boolean>(
+    () =>
+      !localStorage.getItem(ONBOARDED_KEY) &&
+      !localStorage.getItem('55gms.arcade.onboarded.v1'),
+  );
+  const [use24Hour, setUse24Hour] = useState<boolean>(
+    () =>
+      (localStorage.getItem(CLOCK_24H_KEY) ??
+        localStorage.getItem('55gms.arcade.clock24h.v1')) !== 'false',
+  );
+  const [waveAnimated, setWaveAnimated] = useState<boolean>(
+    () =>
+      (localStorage.getItem(WAVE_ANIM_KEY) ??
+        localStorage.getItem('55gms.arcade.waveAnim.v1')) !== 'false',
+  );
+
+  useEffect(() => {
+    if (minSplashDone) return;
+    const t = window.setTimeout(() => setMinSplashDone(true), 600);
+    return () => window.clearTimeout(t);
+  }, [minSplashDone]);
+
+  const fetchCatalog = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const resp = await fetch('/api/games');
+      if (!resp.ok) throw new Error(`Catalog request returned ${resp.status}`);
+      const data = (await resp.json()) as GamesApiResponse;
+      setGames(data.games || []);
+      setCategories(data.categories || []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load game catalog.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchCatalog();
+  }, [fetchCatalog]);
+
+  // Open ?game=<slug> if provided on initial load
+  useEffect(() => {
+    if (games.length === 0) return;
+    const slug = new URLSearchParams(window.location.search).get('game');
+    if (!slug) return;
+    const match = games.find((g) => g.slug === slug);
+    if (!match) return;
+    const tabId = `game-${match.slug}`;
+    setTabs((prev) =>
+      prev.some((t) => t.id === tabId)
+        ? prev
+        : [
+            ...prev,
+            {
+              id: tabId,
+              title: match.name,
+              kind: 'game',
+              gameSlug: match.slug,
+              gameImage: match.image,
+            },
+          ],
+    );
+    setActiveTabId(tabId);
+  }, [games]);
+
+  const favoriteSet = useMemo(() => new Set(favorites), [favorites]);
+  const pinnedSet = useMemo(() => new Set(pinnedSlugs), [pinnedSlugs]);
+  const recentOrderMap = useMemo(
+    () => new Map(recentSlugs.map((slug, idx) => [slug, idx])),
+    [recentSlugs],
+  );
+  const gamesBySlug = useMemo(
+    () => new Map(games.map((g) => [g.slug, g])),
+    [games],
+  );
+
+  const toggleFavorite = useCallback((slug: string) => {
+    setFavorites((prev) => {
+      const next = prev.includes(slug)
+        ? prev.filter((s) => s !== slug)
+        : [slug, ...prev];
+      writeStringArray(FAVORITES_KEY, next);
+      return next;
+    });
+  }, []);
+
+  const addPin = useCallback((slug: string) => {
+    setPinnedSlugs((prev) => {
+      if (prev.includes(slug)) return prev;
+      const next = [...prev, slug].slice(0, 6);
+      writeStringArray(PINS_KEY, next);
+      return next;
+    });
+  }, []);
+
+  const removePin = useCallback((slug: string) => {
+    setPinnedSlugs((prev) => {
+      const next = prev.filter((s) => s !== slug);
+      writeStringArray(PINS_KEY, next);
+      return next;
+    });
+  }, []);
+
+  const togglePin = useCallback((slug: string) => {
+    setPinnedSlugs((prev) => {
+      const next = prev.includes(slug)
+        ? prev.filter((s) => s !== slug)
+        : [...prev, slug].slice(0, 6);
+      writeStringArray(PINS_KEY, next);
+      return next;
+    });
+  }, []);
+
+  const launchGameTab = useCallback((game: GameItem) => {
+    const tabId = `game-${game.slug}`;
+    setTabs((prev) => {
+      if (prev.some((t) => t.id === tabId)) return prev;
+      return [
+        ...prev,
+        {
+          id: tabId,
+          title: game.name,
+          kind: 'game',
+          gameSlug: game.slug,
+          gameImage: game.image,
+        },
+      ];
+    });
+    setActiveTabId(tabId);
+
+    const url = new URL(window.location.href);
+    url.searchParams.set('game', game.slug);
+    window.history.replaceState({}, '', url.toString());
+
+    setRecentSlugs((prev) => {
+      const next = [game.slug, ...prev.filter((s) => s !== game.slug)].slice(0, 36);
+      writeStringArray(RECENT_KEY, next);
+      return next;
+    });
+
+    fetch(`/api/games/${encodeURIComponent(game.slug)}/play`, { method: 'POST' }).catch(() => {});
+  }, []);
+
+  const openSectionTab = useCallback(
+    (section: Exclude<DockSection, 'home'>, searchSeed = '') => {
+      const titleMap: Record<Exclude<DockSection, 'home'>, string> = {
+        games: 'Games',
+        favorites: 'Favorites',
+        recent: 'History',
+        settings: 'Settings',
+      };
+      if (section === 'games') {
+        setCatalogSearchSeed(searchSeed);
+      }
+      const tabId = `section-${section}`;
+      setTabs((prev) => {
+        if (prev.some((t) => t.id === tabId)) return prev;
+        return [...prev, { id: tabId, title: titleMap[section], kind: section }];
+      });
+      setActiveTabId(tabId);
+      const url = new URL(window.location.href);
+      url.searchParams.delete('game');
+      window.history.replaceState({}, '', url.toString());
+    },
+    [],
+  );
+
+  const openNewHomeTab = useCallback(() => {
+    const existingHome = tabs.find((t) => t.kind === 'home');
+    if (existingHome) {
+      setActiveTabId(existingHome.id);
+    } else {
+      const id = `home-${Date.now()}`;
+      setTabs((prev) => [{ id, title: 'New tab', kind: 'home' }, ...prev]);
+      setActiveTabId(id);
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.delete('game');
+    window.history.replaceState({}, '', url.toString());
+  }, [tabs]);
+
+  const closeTab = useCallback(
+    (id: string) => {
+      setTabs((prev) => {
+        if (prev.length <= 1) return prev;
+        const idx = prev.findIndex((t) => t.id === id);
+        const next = prev.filter((t) => t.id !== id);
+        if (activeTabId === id) {
+          const fallback = next[Math.max(0, idx - 1)] || next[0];
+          setActiveTabId(fallback.id);
+          const url = new URL(window.location.href);
+          if (fallback.kind === 'game' && fallback.gameSlug) {
+            url.searchParams.set('game', fallback.gameSlug);
+          } else {
+            url.searchParams.delete('game');
+          }
+          window.history.replaceState({}, '', url.toString());
+        }
+        return next;
+      });
+    },
+    [activeTabId],
+  );
+
+  const selectTab = useCallback(
+    (id: string) => {
+      setActiveTabId(id);
+      const target = tabs.find((t) => t.id === id);
+      const url = new URL(window.location.href);
+      if (target?.kind === 'game' && target.gameSlug) {
+        url.searchParams.set('game', target.gameSlug);
+      } else {
+        url.searchParams.delete('game');
+      }
+      window.history.replaceState({}, '', url.toString());
+    },
+    [tabs],
+  );
+
+  const playRandomGame = useCallback(() => {
+    if (games.length === 0) return;
+    const hosted = games.filter((g) => !g.isExternal);
+    const pool = hosted.length > 0 ? hosted : games;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    if (pick) launchGameTab(pick);
+  }, [games, launchGameTab]);
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.id === activeTabId) || tabs[0],
+    [tabs, activeTabId],
+  );
+
+  const openGameTabs = useMemo(
+    () =>
+      tabs
+        .filter((t) => t.kind === 'game' && t.gameSlug)
+        .map((t) => ({
+          tab: t,
+          game: gamesBySlug.get(t.gameSlug!),
+        }))
+        .filter((item): item is { tab: WorkspaceTab; game: GameItem } => Boolean(item.game)),
+    [tabs, gamesBySlug],
+  );
+
+  const activeDockSection: DockSection =
+    activeTab?.kind === 'games' ||
+    activeTab?.kind === 'favorites' ||
+    activeTab?.kind === 'recent' ||
+    activeTab?.kind === 'settings'
+      ? activeTab.kind
+      : 'home';
+
+  const showLoadingScreen = !minSplashDone || (loading && games.length === 0);
+
+  return (
+    <div className="relative min-h-screen w-full overflow-x-hidden bg-[#12111d] text-[#eceaf8]">
+      <HalftoneWaveCanvas
+        animated={waveAnimated}
+        subtle={activeTab?.kind !== 'home'}
+      />
+
+      {/* Clean Vesper Loading Screen */}
+      <LoadingScreen
+        visible={showLoadingScreen}
+        statusText={loading ? 'Loading game library...' : 'Starting Vesper...'}
+      />
+
+      {/* Browser-Style Top Tab Bar */}
+      <TopTabBar
+        tabs={tabs}
+        activeTabId={activeTab?.id || ''}
+        onSelectTab={selectTab}
+        onCloseTab={closeTab}
+        onNewTab={openNewHomeTab}
+      />
+
+      {/* Active Workspace Stage */}
+      <main>
+        {activeTab?.kind === 'home' && (
+          <HomeStage
+            userName={userName}
+            use24Hour={use24Hour}
+            games={games}
+            pinnedSlugs={pinnedSlugs}
+            onLaunchGame={launchGameTab}
+            onSearchInCatalog={(q) => openSectionTab('games', q)}
+            onAddPin={addPin}
+            onRemovePin={removePin}
+          />
+        )}
+
+        {(activeTab?.kind === 'games' ||
+          activeTab?.kind === 'favorites' ||
+          activeTab?.kind === 'recent') && (
+          <GamesBrowserView
+            key={`${activeTab.kind}-${catalogSearchSeed}`}
+            mode={activeTab.kind}
+            games={games}
+            categories={categories}
+            favoriteSet={favoriteSet}
+            recentOrderMap={recentOrderMap}
+            initialQuery={activeTab.kind === 'games' ? catalogSearchSeed : ''}
+            loading={loading}
+            error={error}
+            onRetry={fetchCatalog}
+            onLaunchGame={launchGameTab}
+            onToggleFavorite={toggleFavorite}
+          />
+        )}
+
+        {activeTab?.kind === 'settings' && (
+          <SettingsView
+            userName={userName}
+            use24Hour={use24Hour}
+            waveAnimated={waveAnimated}
+            onSaveName={(name) => {
+              setUserName(name);
+              localStorage.setItem(NAME_KEY, name);
+            }}
+            onToggle24Hour={(val) => {
+              setUse24Hour(val);
+              localStorage.setItem(CLOCK_24H_KEY, String(val));
+            }}
+            onToggleWaveAnimated={(val) => {
+              setWaveAnimated(val);
+              localStorage.setItem(WAVE_ANIM_KEY, String(val));
+            }}
+            onResetShortcuts={() => {
+              setPinnedSlugs(DEFAULT_PINS);
+              writeStringArray(PINS_KEY, DEFAULT_PINS);
+            }}
+          />
+        )}
+
+        {/* Keep open game tabs mounted so switching tabs preserves game state */}
+        {openGameTabs.map(({ tab, game }) => (
+          <GameTabPlayer
+            key={tab.id}
+            game={game}
+            isActive={activeTab?.id === tab.id}
+            isFavorite={favoriteSet.has(game.slug)}
+            isPinned={pinnedSet.has(game.slug)}
+            onToggleFavorite={toggleFavorite}
+            onTogglePin={togglePin}
+            onCloseTab={() => closeTab(tab.id)}
+          />
+        ))}
+      </main>
+
+      {/* First-Visit Onboarding Card */}
+      {!showLoadingScreen && showWelcome && (
+        <WelcomeModal
+          onComplete={(name) => {
+            setUserName(name);
+            localStorage.setItem(NAME_KEY, name);
+            localStorage.setItem(ONBOARDED_KEY, '1');
+            setShowWelcome(false);
+          }}
+          onSkip={() => {
+            localStorage.setItem(ONBOARDED_KEY, '1');
+            setShowWelcome(false);
+          }}
+        />
+      )}
+
+      {/* Floating Bottom Glass Dock */}
+      <BottomDock
+        activeSection={activeDockSection}
+        onGoHome={openNewHomeTab}
+        onOpenSection={(section) => openSectionTab(section)}
+        onPlayRandom={playRandomGame}
+      />
+    </div>
+  );
+}

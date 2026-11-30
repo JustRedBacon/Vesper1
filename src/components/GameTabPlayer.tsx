@@ -1,0 +1,273 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ExternalLink,
+  Gamepad2,
+  Maximize2,
+  Pin,
+  RotateCw,
+  Star,
+  X,
+} from 'lucide-react';
+import type { GameItem } from '../types/game';
+
+interface GameTabPlayerProps {
+  game: GameItem;
+  isActive: boolean;
+  isFavorite: boolean;
+  isPinned: boolean;
+  onToggleFavorite: (slug: string) => void;
+  onTogglePin: (slug: string) => void;
+  onCloseTab: () => void;
+}
+
+export function GameTabPlayer({
+  game,
+  isActive,
+  isFavorite,
+  isPinned,
+  onToggleFavorite,
+  onTogglePin,
+  onCloseTab,
+}: GameTabPlayerProps) {
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [showBypass, setShowBypass] = useState(false);
+  const [imgErr, setImgErr] = useState(false);
+
+  useEffect(() => {
+    setLoading(true);
+    setShowBypass(false);
+    setImgErr(false);
+    const bypassTimer = window.setTimeout(() => setShowBypass(true), 3200);
+    const maxTimer = window.setTimeout(() => setLoading(false), 7000);
+    return () => {
+      window.clearTimeout(bypassTimer);
+      window.clearTimeout(maxTimer);
+    };
+  }, [game.slug, reloadNonce]);
+
+  useEffect(() => {
+    if (isActive && !loading) {
+      iframeRef.current?.focus();
+    }
+  }, [isActive, loading]);
+
+  const handleFullscreen = () => {
+    const el = iframeRef.current;
+    if (el && el.requestFullscreen) {
+      el.requestFullscreen().catch(() => {});
+    }
+  };
+
+  const handleReload = () => {
+    setLoading(true);
+    setShowBypass(false);
+    setReloadNonce((n) => n + 1);
+  };
+
+  return (
+    <div
+      className={`relative z-10 mx-auto max-w-[1320px] px-4 sm:px-6 pt-2 pb-24 flex-col h-[calc(100vh-56px)] ${
+        isActive ? 'flex' : 'hidden'
+      }`}
+    >
+      {/* Compact Game Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 mb-3 rounded-2xl border border-white/[0.11] bg-[#1a1829]/80 backdrop-blur-xl">
+        <div className="flex items-center gap-3 min-w-0">
+          {!imgErr ? (
+            <img
+              src={game.image}
+              alt=""
+              referrerPolicy="no-referrer"
+              onError={() => setImgErr(true)}
+              className="w-8 h-8 rounded-lg object-cover bg-white/[0.06] shrink-0"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded-lg bg-white/[0.08] flex items-center justify-center shrink-0">
+              <Gamepad2 className="w-4 h-4 text-violet-200" aria-hidden="true" />
+            </div>
+          )}
+          <div className="min-w-0">
+            <h1 className="font-display text-sm sm:text-base font-semibold text-white truncate">
+              {game.name}
+            </h1>
+            <p className="text-[11px] text-[#9e9bb8] truncate">
+              By {game.author} <span aria-hidden="true">·</span> {game.category}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onToggleFavorite(game.slug)}
+            aria-pressed={isFavorite}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isFavorite
+                ? 'bg-amber-400/15 border-amber-300/35 text-amber-200'
+                : 'bg-white/[0.05] border-white/[0.1] text-[#cbc7e3] hover:text-white hover:bg-white/[0.1]'
+            }`}
+          >
+            <Star
+              className={`w-3.5 h-3.5 ${isFavorite ? 'fill-amber-300 text-amber-300' : ''}`}
+              aria-hidden="true"
+            />
+            <span>{isFavorite ? 'Saved' : 'Favorite'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onTogglePin(game.slug)}
+            aria-pressed={isPinned}
+            className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isPinned
+                ? 'bg-violet-400/20 border-violet-300/35 text-violet-100'
+                : 'bg-white/[0.05] border-white/[0.1] text-[#cbc7e3] hover:text-white hover:bg-white/[0.1]'
+            }`}
+          >
+            <Pin className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{isPinned ? 'Pinned' : 'Pin'}</span>
+          </button>
+
+          {!game.isExternal && (
+            <>
+              <button
+                type="button"
+                onClick={handleReload}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-white/[0.05] border border-white/[0.1] text-[#cbc7e3] hover:text-white hover:bg-white/[0.1] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Reload</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleFullscreen}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium bg-white/[0.16] border border-white/[0.22] text-white hover:bg-white/[0.24] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Fullscreen</span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={onCloseTab}
+            aria-label="Close game tab"
+            className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-white/[0.05] border border-white/[0.1] text-[#cbc7e3] hover:text-white hover:bg-white/[0.12] transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {/* Play Viewport */}
+      <div className="relative flex-1 min-h-[380px] rounded-2xl overflow-hidden border border-white/[0.12] bg-black shadow-2xl">
+        {game.isExternal ? (
+          <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center bg-[#151322]">
+            <h2 className="font-display text-2xl font-bold text-white mb-2">
+              {game.name}
+            </h2>
+            <p className="text-sm text-[#a5a1c0] max-w-md mb-6">
+              This title opens in its own dedicated browser tab. Click below to launch it.
+            </p>
+            {game.externalUrl && (
+              <a
+                href={game.externalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-sm font-medium bg-white/[0.16] hover:bg-white/[0.24] border border-white/[0.2] text-white transition-colors"
+              >
+                <span>Open Game</span>
+                <ExternalLink className="w-4 h-4" aria-hidden="true" />
+              </a>
+            )}
+          </div>
+        ) : (
+          <>
+            {loading && (
+              <div
+                className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 text-center overflow-hidden"
+                style={{
+                  background:
+                    'radial-gradient(circle at 55% 35%, #221f35 0%, #171525 55%, #100f1a 100%)',
+                }}
+              >
+                {/* Atmospheric blurred backdrop derived from the game's own cover art */}
+                {!imgErr && (
+                  <img
+                    src={game.image}
+                    alt=""
+                    aria-hidden="true"
+                    referrerPolicy="no-referrer"
+                    className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-20 blur-3xl scale-110"
+                  />
+                )}
+
+                <div className="relative w-full max-w-[330px] rounded-2xl border border-white/[0.14] bg-[#191629]/85 backdrop-blur-2xl p-6 shadow-2xl flex flex-col items-center">
+                  <div className="w-28 h-28 rounded-2xl overflow-hidden bg-white/[0.08] border border-white/[0.18] mb-4 flex items-center justify-center shadow-xl">
+                    {!imgErr ? (
+                      <img
+                        src={game.image}
+                        alt={`${game.name} cover`}
+                        referrerPolicy="no-referrer"
+                        onError={() => setImgErr(true)}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <Gamepad2 className="w-10 h-10 text-violet-200" aria-hidden="true" />
+                    )}
+                  </div>
+                  <p className="font-display text-lg font-semibold text-white mb-0.5 truncate max-w-full">
+                    {game.name}
+                  </p>
+                  <p className="text-xs text-[#9e9bb8] mb-4">
+                    {game.author} <span aria-hidden="true">·</span> Loading game...
+                  </p>
+                  <div className="w-full h-1.5 rounded-full bg-white/[0.1] overflow-hidden">
+                    <div
+                      className="h-full w-1/2 rounded-full bg-violet-200/80"
+                      style={{
+                        animation: 'vesper-frame-bar 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite',
+                      }}
+                    />
+                  </div>
+                  {showBypass && (
+                    <button
+                      type="button"
+                      onClick={() => setLoading(false)}
+                      className="mt-4 px-4 py-1.5 rounded-full text-xs font-medium text-[#cbc7e3] hover:text-white bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.12] cursor-pointer"
+                    >
+                      Show Game
+                    </button>
+                  )}
+                </div>
+                <style>{`
+                  @keyframes vesper-frame-bar {
+                    0% { transform: translateX(-100%); }
+                    100% { transform: translateX(220%); }
+                  }
+                `}</style>
+              </div>
+            )}
+            <iframe
+              key={`${game.slug}-${reloadNonce}`}
+              ref={iframeRef}
+              src={game.playUrl}
+              title={game.name}
+              allow="fullscreen; autoplay; gamepad; clipboard-read; clipboard-write"
+              allowFullScreen
+              onLoad={() => {
+                setLoading(false);
+                if (isActive) iframeRef.current?.focus();
+              }}
+              className="w-full h-full border-0 bg-black"
+            />
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

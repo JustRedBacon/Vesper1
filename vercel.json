@@ -1,0 +1,21 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index" },
+    { "source": "/_assets_cdn/(.*)", "destination": "/api/index" },
+    { "source": "/misc/(.*)", "destination": "/api/index" },
+    { "source": "/img/(.*)", "destination": "/api/index" },
+    { "source": "/assets/js/(.*)", "destination": "/api/index" },
+    { "source": "/assets/css/(.*)", "destination": "/api/index" },
+    { "source": "/assets/json/(.*)", "destination": "/api/index" },
+    { "source": "/assets/fonts/(.*)", "destination": "/api/index" },
+    { "source": "/assets/404/(.*)", "destination": "/api/index" },
+    { "source": "/assets/apps/(.*)", "destination": "/api/index" },
+    { "source": "/assets/harry-potter/(.*)", "destination": "/api/index" },
+    { "source": "/assets/sj/(.*)", "destination": "/api/index" },
+    { "source": "/((?!api/|_assets_cdn/|misc/|img/|assets/|src/).*)", "destination": "/index.html" }
+  ]
+}

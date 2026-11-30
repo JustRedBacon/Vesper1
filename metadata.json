@@ -1,0 +1,6 @@
+{
+  "name": "55GMS Arcade",
+  "description": "Clean browser game portal powered by the 55gms/55GMS repository backend for hosting and playing 500+ web games.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

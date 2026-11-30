@@ -6,9 +6,17 @@ import { BottomDock, type DockSection } from './components/BottomDock';
 import { HomeStage } from './components/HomeStage';
 import { GamesBrowserView } from './components/GamesBrowserView';
 import { GameTabPlayer } from './components/GameTabPlayer';
+import { ProxyBrowserView } from './components/ProxyBrowserView';
 import { SettingsView } from './components/SettingsView';
 import { WelcomeModal } from './components/WelcomeModal';
+import { resolveInputToUrl } from './lib/epoxyProxy';
 import type { GameCategory, GameItem, GamesApiResponse } from './types/game';
+import {
+  DEFAULT_BACKGROUND_SETTINGS,
+  DEFAULT_PROXY_SETTINGS,
+  type BackgroundSettings,
+  type ProxySettings,
+} from './types/preferences';
 
 const FAVORITES_KEY = 'quasar.arcade.favorites.v1';
 const RECENT_KEY = 'quasar.arcade.recent.v1';
@@ -17,6 +25,8 @@ const NAME_KEY = 'quasar.arcade.userName.v1';
 const ONBOARDED_KEY = 'quasar.arcade.onboarded.v1';
 const CLOCK_24H_KEY = 'quasar.arcade.clock24h.v1';
 const WAVE_ANIM_KEY = 'quasar.arcade.waveAnim.v1';
+const BG_SETTINGS_KEY = 'vesper.background.v1';
+const PROXY_SETTINGS_KEY = 'vesper.proxy.v1';
 
 const DEFAULT_PINS = ['slope', '2048', 'retro-bowl', 'monkey-mart', 'polytrack'];
 
@@ -89,11 +99,32 @@ export default function App() {
       (localStorage.getItem(CLOCK_24H_KEY) ??
         localStorage.getItem('55gms.arcade.clock24h.v1')) !== 'false',
   );
-  const [waveAnimated, setWaveAnimated] = useState<boolean>(
-    () =>
-      (localStorage.getItem(WAVE_ANIM_KEY) ??
-        localStorage.getItem('55gms.arcade.waveAnim.v1')) !== 'false',
-  );
+  const [backgroundSettings, setBackgroundSettings] = useState<BackgroundSettings>(() => {
+    try {
+      const saved = localStorage.getItem(BG_SETTINGS_KEY);
+      if (saved) {
+        return { ...DEFAULT_BACKGROUND_SETTINGS, ...JSON.parse(saved) };
+      }
+      const legacyWave = localStorage.getItem(WAVE_ANIM_KEY);
+      if (legacyWave === 'false') {
+        return { ...DEFAULT_BACKGROUND_SETTINGS, speed: 'off' };
+      }
+    } catch {
+      // Use defaults
+    }
+    return DEFAULT_BACKGROUND_SETTINGS;
+  });
+  const [proxySettings, setProxySettings] = useState<ProxySettings>(() => {
+    try {
+      const saved = localStorage.getItem(PROXY_SETTINGS_KEY);
+      if (saved) {
+        return { ...DEFAULT_PROXY_SETTINGS, ...JSON.parse(saved) };
+      }
+    } catch {
+      // Use defaults
+    }
+    return DEFAULT_PROXY_SETTINGS;
+  });
 
   useEffect(() => {
     if (minSplashDone) return;
@@ -224,9 +255,50 @@ export default function App() {
     fetch(`/api/games/${encodeURIComponent(game.slug)}/play`, { method: 'POST' }).catch(() => {});
   }, []);
 
+  const openProxyTab = useCallback(
+    (rawInput?: string) => {
+      const trimmed = (rawInput || '').trim();
+      const targetUrl = trimmed
+        ? resolveInputToUrl(trimmed, proxySettings.searchEngine)
+        : '';
+
+      if (!targetUrl) {
+        const emptyProxy = tabs.find((t) => t.kind === 'proxy' && !t.proxyUrl);
+        if (emptyProxy) {
+          setActiveTabId(emptyProxy.id);
+          return;
+        }
+      }
+
+      const id = `proxy-${Date.now()}`;
+      let title = 'Proxy';
+      if (targetUrl) {
+        try {
+          title = new URL(targetUrl).hostname.replace(/^www\./, '') || 'Proxy';
+        } catch {
+          title = trimmed;
+        }
+      }
+
+      setTabs((prev) => [
+        ...prev,
+        { id, title, kind: 'proxy', proxyUrl: targetUrl },
+      ]);
+      setActiveTabId(id);
+      const url = new URL(window.location.href);
+      url.searchParams.delete('game');
+      window.history.replaceState({}, '', url.toString());
+    },
+    [proxySettings.searchEngine, tabs],
+  );
+
   const openSectionTab = useCallback(
     (section: Exclude<DockSection, 'home'>, searchSeed = '') => {
-      const titleMap: Record<Exclude<DockSection, 'home'>, string> = {
+      if (section === 'proxy') {
+        openProxyTab(searchSeed || undefined);
+        return;
+      }
+      const titleMap: Record<Exclude<DockSection, 'home' | 'proxy'>, string> = {
         games: 'Games',
         favorites: 'Favorites',
         recent: 'History',
@@ -245,7 +317,7 @@ export default function App() {
       url.searchParams.delete('game');
       window.history.replaceState({}, '', url.toString());
     },
-    [],
+    [openProxyTab],
   );
 
   const openNewHomeTab = useCallback(() => {
@@ -325,8 +397,20 @@ export default function App() {
     [tabs, gamesBySlug],
   );
 
+  const openProxyTabs = useMemo(
+    () => tabs.filter((t) => t.kind === 'proxy'),
+    [tabs],
+  );
+
+  const updateTabTitle = useCallback((id: string, title: string) => {
+    setTabs((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, title } : t)),
+    );
+  }, []);
+
   const activeDockSection: DockSection =
     activeTab?.kind === 'games' ||
+    activeTab?.kind === 'proxy' ||
     activeTab?.kind === 'favorites' ||
     activeTab?.kind === 'recent' ||
     activeTab?.kind === 'settings'
@@ -338,8 +422,8 @@ export default function App() {
   return (
     <div className="relative min-h-screen w-full overflow-x-hidden bg-[#12111d] text-[#eceaf8]">
       <HalftoneWaveCanvas
-        animated={waveAnimated}
-        subtle={activeTab?.kind !== 'home'}
+        settings={backgroundSettings}
+        subtle={activeTab?.kind !== 'home' && activeTab?.kind !== 'settings'}
       />
 
       {/* Clean Vesper Loading Screen */}
@@ -367,6 +451,7 @@ export default function App() {
             pinnedSlugs={pinnedSlugs}
             onLaunchGame={launchGameTab}
             onSearchInCatalog={(q) => openSectionTab('games', q)}
+            onOpenProxy={(input) => openProxyTab(input)}
             onAddPin={addPin}
             onRemovePin={removePin}
           />
@@ -395,7 +480,8 @@ export default function App() {
           <SettingsView
             userName={userName}
             use24Hour={use24Hour}
-            waveAnimated={waveAnimated}
+            backgroundSettings={backgroundSettings}
+            proxySettings={proxySettings}
             onSaveName={(name) => {
               setUserName(name);
               localStorage.setItem(NAME_KEY, name);
@@ -404,9 +490,21 @@ export default function App() {
               setUse24Hour(val);
               localStorage.setItem(CLOCK_24H_KEY, String(val));
             }}
-            onToggleWaveAnimated={(val) => {
-              setWaveAnimated(val);
-              localStorage.setItem(WAVE_ANIM_KEY, String(val));
+            onUpdateBackground={(next) => {
+              setBackgroundSettings(next);
+              try {
+                localStorage.setItem(BG_SETTINGS_KEY, JSON.stringify(next));
+              } catch {
+                // Ignore storage quota errors
+              }
+            }}
+            onUpdateProxy={(next) => {
+              setProxySettings(next);
+              try {
+                localStorage.setItem(PROXY_SETTINGS_KEY, JSON.stringify(next));
+              } catch {
+                // Ignore storage quota errors
+              }
             }}
             onResetShortcuts={() => {
               setPinnedSlugs(DEFAULT_PINS);
@@ -425,6 +523,20 @@ export default function App() {
             isPinned={pinnedSet.has(game.slug)}
             onToggleFavorite={toggleFavorite}
             onTogglePin={togglePin}
+            onCloseTab={() => closeTab(tab.id)}
+          />
+        ))}
+
+        {/* Keep open proxy tabs mounted so switching tabs preserves page state */}
+        {openProxyTabs.map((tab) => (
+          <ProxyBrowserView
+            key={tab.id}
+            tabId={tab.id}
+            initialUrl={tab.proxyUrl}
+            isActive={activeTab?.id === tab.id}
+            proxySettings={proxySettings}
+            onUpdateTabTitle={(title) => updateTabTitle(tab.id, title)}
+            onOpenSettings={() => openSectionTab('settings')}
             onCloseTab={() => closeTab(tab.id)}
           />
         ))}

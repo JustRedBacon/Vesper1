@@ -1,74 +1,172 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { getProxyServerInfo, type ProxyServerInfo } from '../lib/epoxyProxy';
+import {
+  DEFAULT_BACKGROUND_SETTINGS,
+  PALETTE_CONFIGS,
+  type BackdropDensity,
+  type BackdropIntensity,
+  type BackdropPalette,
+  type BackdropSpeed,
+  type BackdropStyle,
+  type BackgroundSettings,
+  type ProxySettings,
+  type ProxyTransportMode,
+  type SearchEngineId,
+} from '../types/preferences';
 
 interface SettingsViewProps {
   userName: string;
   use24Hour: boolean;
-  waveAnimated: boolean;
+  backgroundSettings: BackgroundSettings;
+  proxySettings: ProxySettings;
   onSaveName: (name: string) => void;
   onToggle24Hour: (val: boolean) => void;
-  onToggleWaveAnimated: (val: boolean) => void;
+  onUpdateBackground: (next: BackgroundSettings) => void;
+  onUpdateProxy: (next: ProxySettings) => void;
   onResetShortcuts: () => void;
 }
+
+const STYLE_OPTIONS: { id: BackdropStyle; label: string }[] = [
+  { id: 'halftone', label: 'Halftone Waves' },
+  { id: 'orbital', label: 'Orbital Rings' },
+  { id: 'aurora', label: 'Aurora Glow' },
+  { id: 'minimal', label: 'Clean Gradient' },
+];
+
+const SPEED_OPTIONS: { id: BackdropSpeed; label: string }[] = [
+  { id: 'off', label: 'Static' },
+  { id: 'slow', label: 'Slow' },
+  { id: 'normal', label: 'Normal' },
+  { id: 'lively', label: 'Lively' },
+];
+
+const DENSITY_OPTIONS: { id: BackdropDensity; label: string }[] = [
+  { id: 'sparse', label: 'Sparse' },
+  { id: 'balanced', label: 'Balanced' },
+  { id: 'dense', label: 'Dense' },
+];
+
+const INTENSITY_OPTIONS: { id: BackdropIntensity; label: string }[] = [
+  { id: 'subtle', label: 'Subtle' },
+  { id: 'balanced', label: 'Balanced' },
+  { id: 'vivid', label: 'Vivid' },
+];
+
+const TRANSPORT_OPTIONS: { id: ProxyTransportMode; label: string }[] = [
+  { id: 'auto', label: 'Auto (Epoxy + Fallback)' },
+  { id: 'epoxy', label: 'Epoxy TLS (Wisp)' },
+  { id: 'http', label: 'Server Proxy' },
+];
+
+const SEARCH_ENGINES: { id: SearchEngineId; label: string }[] = [
+  { id: 'duckduckgo', label: 'DuckDuckGo' },
+  { id: 'wikipedia', label: 'Wikipedia' },
+  { id: 'brave', label: 'Brave' },
+  { id: 'bing', label: 'Bing' },
+];
 
 export function SettingsView({
   userName,
   use24Hour,
-  waveAnimated,
+  backgroundSettings,
+  proxySettings,
   onSaveName,
   onToggle24Hour,
-  onToggleWaveAnimated,
+  onUpdateBackground,
+  onUpdateProxy,
   onResetShortcuts,
 }: SettingsViewProps) {
   const [nameInput, setNameInput] = useState(userName);
   const [savedBanner, setSavedBanner] = useState(false);
+  const [wispInput, setWispInput] = useState(proxySettings.wispUrl);
+  const [wispSaved, setWispSaved] = useState(false);
+  const [serverInfo, setServerInfo] = useState<ProxyServerInfo | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  useEffect(() => {
+    getProxyServerInfo().then(setServerInfo).catch(() => {});
+  }, []);
+
+  const handleSubmitName = (e: React.FormEvent) => {
     e.preventDefault();
     onSaveName(nameInput.trim());
     setSavedBanner(true);
     window.setTimeout(() => setSavedBanner(false), 1800);
   };
 
+  const handleSaveWisp = (e: React.FormEvent) => {
+    e.preventDefault();
+    onUpdateProxy({ ...proxySettings, wispUrl: wispInput.trim() });
+    setWispSaved(true);
+    window.setTimeout(() => setWispSaved(false), 1800);
+  };
+
+  const renderSegmented = <T extends string>(
+    options: { id: T; label: string }[],
+    value: T,
+    onSelect: (id: T) => void,
+  ) => (
+    <div className="flex flex-wrap gap-1.5">
+      {options.map((opt) => {
+        const active = value === opt.id;
+        return (
+          <button
+            key={opt.id}
+            type="button"
+            onClick={() => onSelect(opt.id)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+              active
+                ? 'bg-violet-400/25 border-violet-300/45 text-white'
+                : 'bg-white/[0.05] border-white/[0.1] text-[#b4b0cd] hover:text-white hover:bg-white/[0.1]'
+            }`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   return (
-    <div className="relative z-10 mx-auto max-w-2xl px-4 sm:px-6 pt-6 pb-28">
-      <div className="rounded-2xl border border-white/[0.12] bg-[#1a1829]/80 backdrop-blur-2xl p-6 shadow-2xl space-y-6">
+    <div className="relative z-10 mx-auto max-w-3xl px-4 sm:px-6 pt-4 pb-28">
+      <div className="rounded-2xl border border-white/[0.12] bg-[#1a1829]/76 backdrop-blur-2xl p-6 shadow-2xl space-y-7">
         <div>
           <h1 className="font-display text-2xl font-bold text-white tracking-tight">
             Settings
           </h1>
           <p className="text-xs text-[#9e9bb8] mt-1">
-            Personalize your Vesper workspace and display preferences.
+            Personalize your Vesper background, workspace display, and Epoxy TLS proxy.
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3 pt-4 border-t border-white/[0.08]">
-          <label
-            htmlFor="settings-name"
-            className="block text-sm font-medium text-white"
-          >
-            Display Name
-          </label>
-          <div className="flex flex-col sm:flex-row gap-2.5">
-            <input
-              id="settings-name"
-              type="text"
-              value={nameInput}
-              onChange={(e) => setNameInput(e.target.value)}
-              placeholder="Your name"
-              maxLength={32}
-              className="flex-1 h-10 px-3.5 rounded-xl bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8480a1] focus:outline-none focus:border-violet-300/50"
-            />
-            <button
-              type="submit"
-              className="px-4 h-10 rounded-xl text-xs font-medium bg-white/[0.14] hover:bg-white/[0.22] border border-white/[0.16] text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        {/* Profile & Clock */}
+        <section className="space-y-4 pt-5 border-t border-white/[0.08]">
+          <form onSubmit={handleSubmitName} className="space-y-2.5">
+            <label
+              htmlFor="settings-name"
+              className="block text-sm font-medium text-white"
             >
-              {savedBanner ? 'Saved' : 'Save Name'}
-            </button>
-          </div>
-        </form>
+              Display Name
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                id="settings-name"
+                type="text"
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                placeholder="Your name"
+                maxLength={32}
+                className="flex-1 h-10 px-3.5 rounded-xl bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8480a1] focus:outline-none focus:border-violet-300/50"
+              />
+              <button
+                type="submit"
+                className="px-4 h-10 rounded-xl text-xs font-medium bg-white/[0.14] hover:bg-white/[0.22] border border-white/[0.16] text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {savedBanner ? 'Saved' : 'Save Name'}
+              </button>
+            </div>
+          </form>
 
-        <div className="space-y-4 pt-4 border-t border-white/[0.08]">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center justify-between gap-4 pt-1">
             <div>
               <p className="text-sm font-medium text-white">24-Hour Clock</p>
               <p className="text-xs text-[#9e9bb8]">
@@ -80,7 +178,7 @@ export function SettingsView({
               role="switch"
               aria-checked={use24Hour}
               onClick={() => onToggle24Hour(!use24Hour)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer shrink-0 ${
                 use24Hour
                   ? 'bg-violet-400/25 border-violet-300/45 text-white'
                   : 'bg-white/[0.06] border-white/[0.12] text-[#b4b0cd]'
@@ -89,31 +187,182 @@ export function SettingsView({
               {use24Hour ? '24h On' : '12h On'}
             </button>
           </div>
+        </section>
 
+        {/* Background Tweaks */}
+        <section className="space-y-4 pt-5 border-t border-white/[0.08]">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <p className="text-sm font-medium text-white">Animated Dot-Matrix Wave</p>
+              <h2 className="text-base font-semibold text-white">
+                Background Appearance
+              </h2>
               <p className="text-xs text-[#9e9bb8]">
-                Gentle ambient motion on the halftone background pattern.
+                Adjust pattern style, palette, motion speed, dot density, and glow live.
               </p>
             </div>
             <button
               type="button"
-              role="switch"
-              aria-checked={waveAnimated}
-              onClick={() => onToggleWaveAnimated(!waveAnimated)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
-                waveAnimated
-                  ? 'bg-violet-400/25 border-violet-300/45 text-white'
-                  : 'bg-white/[0.06] border-white/[0.12] text-[#b4b0cd]'
-              }`}
+              onClick={() => onUpdateBackground(DEFAULT_BACKGROUND_SETTINGS)}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] text-[#cbc7e3] hover:text-white transition-colors cursor-pointer shrink-0"
             >
-              {waveAnimated ? 'Animated' : 'Static'}
+              Reset Look
             </button>
           </div>
-        </div>
 
-        <div className="pt-4 border-t border-white/[0.08] flex items-center justify-between gap-4">
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-[#cbc7e3]">Pattern Style</p>
+            {renderSegmented(STYLE_OPTIONS, backgroundSettings.style, (style) =>
+              onUpdateBackground({ ...backgroundSettings, style }),
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-[#cbc7e3]">Color Theme</p>
+            <div className="flex flex-wrap gap-2">
+              {(Object.keys(PALETTE_CONFIGS) as BackdropPalette[]).map((pid) => {
+                const pal = PALETTE_CONFIGS[pid];
+                const active = backgroundSettings.palette === pid;
+                return (
+                  <button
+                    key={pid}
+                    type="button"
+                    onClick={() =>
+                      onUpdateBackground({ ...backgroundSettings, palette: pid })
+                    }
+                    className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-violet-400/20 border-white/[0.3] text-white'
+                        : 'bg-white/[0.05] border-white/[0.1] text-[#b4b0cd] hover:text-white hover:bg-white/[0.1]'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-full shrink-0 border border-white/25"
+                      style={{ backgroundColor: pal.swatch }}
+                      aria-hidden="true"
+                    />
+                    <span>{pal.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-[#cbc7e3]">Motion Speed</p>
+              {renderSegmented(SPEED_OPTIONS, backgroundSettings.speed, (speed) =>
+                onUpdateBackground({ ...backgroundSettings, speed }),
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-[#cbc7e3]">Pattern Density</p>
+              {renderSegmented(DENSITY_OPTIONS, backgroundSettings.density, (density) =>
+                onUpdateBackground({ ...backgroundSettings, density }),
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-[#cbc7e3]">Dot Brightness</p>
+              {renderSegmented(
+                INTENSITY_OPTIONS,
+                backgroundSettings.intensity,
+                (intensity) =>
+                  onUpdateBackground({ ...backgroundSettings, intensity }),
+              )}
+            </div>
+
+            <div className="flex items-center justify-between sm:justify-end gap-3">
+              <span className="text-xs font-medium text-[#cbc7e3]">
+                Edge Vignette
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={backgroundSettings.vignette}
+                onClick={() =>
+                  onUpdateBackground({
+                    ...backgroundSettings,
+                    vignette: !backgroundSettings.vignette,
+                  })
+                }
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                  backgroundSettings.vignette
+                    ? 'bg-violet-400/25 border-violet-300/45 text-white'
+                    : 'bg-white/[0.06] border-white/[0.12] text-[#b4b0cd]'
+                }`}
+              >
+                {backgroundSettings.vignette ? 'On' : 'Off'}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Web Proxy & Epoxy TLS */}
+        <section className="space-y-4 pt-5 border-t border-white/[0.08]">
+          <div>
+            <h2 className="text-base font-semibold text-white">
+              Web Proxy &amp; Epoxy TLS
+            </h2>
+            <p className="text-xs text-[#9e9bb8] mt-0.5">
+              Powered by MercuryWorkshop epoxy-tls over Wisp with automatic HTTP proxy fallback.{' '}
+              {serverInfo
+                ? serverInfo.wispAvailable
+                  ? 'Built-in /wisp/ WebSocket server is active on this host.'
+                  : 'Serverless runtime detected — enter a wss://.../wisp/ URL below for direct Epoxy TLS, or use Auto fallback.'
+                : ''}
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-[#cbc7e3]">Transport Mode</p>
+            {renderSegmented(TRANSPORT_OPTIONS, proxySettings.mode, (mode) =>
+              onUpdateProxy({ ...proxySettings, mode }),
+            )}
+          </div>
+
+          <form onSubmit={handleSaveWisp} className="space-y-2">
+            <label
+              htmlFor="settings-wisp"
+              className="block text-xs font-medium text-[#cbc7e3]"
+            >
+              Custom Wisp Server URL (optional)
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                id="settings-wisp"
+                type="text"
+                value={wispInput}
+                onChange={(e) => setWispInput(e.target.value)}
+                placeholder="Default: built-in /wisp/ (or wss://example.com/wisp/)"
+                className="flex-1 h-10 px-3.5 rounded-xl bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8480a1] focus:outline-none focus:border-violet-300/50"
+              />
+              <button
+                type="submit"
+                className="px-4 h-10 rounded-xl text-xs font-medium bg-white/[0.14] hover:bg-white/[0.22] border border-white/[0.16] text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {wispSaved ? 'Saved' : 'Save Wisp URL'}
+              </button>
+            </div>
+          </form>
+
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-[#cbc7e3]">
+              Omnibox Web Search Engine
+            </p>
+            {renderSegmented(
+              SEARCH_ENGINES,
+              proxySettings.searchEngine,
+              (searchEngine) =>
+                onUpdateProxy({ ...proxySettings, searchEngine }),
+            )}
+          </div>
+        </section>
+
+        {/* Home Shortcuts Reset */}
+        <section className="pt-5 border-t border-white/[0.08] flex items-center justify-between gap-4">
           <div>
             <p className="text-sm font-medium text-white">Home Shortcuts</p>
             <p className="text-xs text-[#9e9bb8]">
@@ -127,7 +376,7 @@ export function SettingsView({
           >
             Reset Pins
           </button>
-        </div>
+        </section>
       </div>
     </div>
   );

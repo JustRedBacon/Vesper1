@@ -2,13 +2,14 @@ import React from 'react';
 import {
   Clock,
   Gamepad2,
+  Globe,
   Home,
   Settings,
   Shuffle,
   Star,
 } from 'lucide-react';
 
-export type DockSection = 'home' | 'games' | 'favorites' | 'recent' | 'settings';
+export type DockSection = 'home' | 'games' | 'proxy' | 'favorites' | 'recent' | 'settings';
 
 interface BottomDockProps {
   activeSection: DockSection;
@@ -32,6 +33,11 @@ export function BottomDock({
       id: 'games',
       label: 'Games',
       icon: <Gamepad2 className="w-4 h-4 shrink-0" aria-hidden="true" />,
+    },
+    {
+      id: 'proxy',
+      label: 'Proxy',
+      icon: <Globe className="w-4 h-4 shrink-0" aria-hidden="true" />,
     },
     {
       id: 'favorites',

@@ -1,0 +1,405 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Globe,
+  Lock,
+  Maximize2,
+  Minimize2,
+  RotateCw,
+  Search,
+  Settings,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import {
+  loadUrlViaProxy,
+  resolveInputToUrl,
+  type ProxyLoadResult,
+} from '../lib/epoxyProxy';
+import type { ProxySettings } from '../types/preferences';
+
+interface ProxyBrowserViewProps {
+  tabId: string;
+  initialUrl?: string;
+  isActive: boolean;
+  proxySettings: ProxySettings;
+  onUpdateTabTitle: (title: string) => void;
+  onOpenSettings: () => void;
+  onCloseTab: () => void;
+}
+
+const QUICK_BOOKMARKS = [
+  { label: 'DuckDuckGo', url: 'https://html.duckduckgo.com/html/' },
+  { label: 'Wikipedia', url: 'https://en.wikipedia.org/' },
+  { label: 'Internet Archive', url: 'https://archive.org/' },
+  { label: 'Hacker News', url: 'https://news.ycombinator.com/' },
+  { label: 'Scratch', url: 'https://scratch.mit.edu/' },
+  { label: 'W3Schools', url: 'https://www.w3schools.com/' },
+];
+
+export function ProxyBrowserView({
+  tabId,
+  initialUrl = '',
+  isActive,
+  proxySettings,
+  onUpdateTabTitle,
+  onOpenSettings,
+  onCloseTab,
+}: ProxyBrowserViewProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  const [history, setHistory] = useState<string[]>(() =>
+    initialUrl ? [initialUrl] : [],
+  );
+  const [historyIndex, setHistoryIndex] = useState(() => (initialUrl ? 0 : -1));
+  const [addressInput, setAddressInput] = useState(initialUrl);
+  const [pageState, setPageState] = useState<ProxyLoadResult | null>(null);
+  const [loading, setLoading] = useState(Boolean(initialUrl));
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const currentUrl = historyIndex >= 0 ? history[historyIndex] : '';
+
+  const performLoad = useCallback(
+    async (targetUrl: string) => {
+      setLoading(true);
+      setErrorMsg(null);
+      try {
+        const result = await loadUrlViaProxy(targetUrl, proxySettings);
+        setPageState(result);
+        setAddressInput(result.finalUrl);
+        try {
+          const host = new URL(result.finalUrl).hostname.replace(/^www\./, '');
+          onUpdateTabTitle(result.title || host || 'Proxy');
+        } catch {
+          onUpdateTabTitle(result.title || 'Proxy');
+        }
+        if (result.srcDoc) {
+          setLoading(false);
+        }
+      } catch (err) {
+        setLoading(false);
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to load site');
+      }
+    },
+    [onUpdateTabTitle, proxySettings],
+  );
+
+  const navigateTo = useCallback(
+    (rawInput: string) => {
+      const targetUrl = resolveInputToUrl(rawInput, proxySettings.searchEngine);
+      setHistory((prev) => {
+        const next = [...prev.slice(0, historyIndex + 1), targetUrl];
+        setHistoryIndex(next.length - 1);
+        return next;
+      });
+      setAddressInput(targetUrl);
+      void performLoad(targetUrl);
+    },
+    [historyIndex, performLoad, proxySettings.searchEngine],
+  );
+
+  // Load initial URL on mount if provided
+  useEffect(() => {
+    if (initialUrl) {
+      void performLoad(initialUrl);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabId]);
+
+  // Listen for navigation events inside the sandboxed iframe
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) {
+        return;
+      }
+      const data = event.data as
+        | { type?: string; url?: string; title?: string; navigate?: boolean }
+        | undefined;
+      if (!data || data.type !== 'vesper-proxy-nav' || !data.url) return;
+
+      if (data.navigate) {
+        navigateTo(data.url);
+      } else {
+        setAddressInput(data.url);
+        try {
+          const host = new URL(data.url).hostname.replace(/^www\./, '');
+          onUpdateTabTitle(data.title || host || 'Proxy');
+        } catch {
+          if (data.title) onUpdateTabTitle(data.title);
+        }
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [navigateTo, onUpdateTabTitle]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(document.fullscreenElement === containerRef.current);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const handleBack = () => {
+    if (historyIndex <= 0) return;
+    const nextIdx = historyIndex - 1;
+    const url = history[nextIdx];
+    setHistoryIndex(nextIdx);
+    setAddressInput(url);
+    void performLoad(url);
+  };
+
+  const handleForward = () => {
+    if (historyIndex >= history.length - 1) return;
+    const nextIdx = historyIndex + 1;
+    const url = history[nextIdx];
+    setHistoryIndex(nextIdx);
+    setAddressInput(url);
+    void performLoad(url);
+  };
+
+  const handleReload = () => {
+    if (!currentUrl) return;
+    void performLoad(currentUrl);
+  };
+
+  const toggleFullscreen = async () => {
+    if (!containerRef.current) return;
+    if (document.fullscreenElement === containerRef.current) {
+      await document.exitFullscreen().catch(() => {});
+    } else {
+      await containerRef.current.requestFullscreen().catch(() => {});
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!addressInput.trim()) return;
+    navigateTo(addressInput);
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className={`${
+        isActive ? 'flex' : 'hidden'
+      } relative z-10 flex-col w-full px-3 sm:px-5 pb-20`}
+      style={{ height: 'calc(100vh - 60px)' }}
+    >
+      <div className="flex flex-col flex-1 min-h-0 rounded-2xl border border-white/[0.12] bg-[#161423]/90 backdrop-blur-xl shadow-2xl overflow-hidden">
+        {/* Browser Navigation Bar */}
+        <div className="flex items-center gap-2 px-3 py-2 border-b border-white/[0.08] bg-white/[0.03] shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleBack}
+              disabled={historyIndex <= 0}
+              aria-label="Back"
+              title="Back"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#b4b0cd] hover:text-white hover:bg-white/[0.08] disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={handleForward}
+              disabled={historyIndex >= history.length - 1}
+              aria-label="Forward"
+              title="Forward"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#b4b0cd] hover:text-white hover:bg-white/[0.08] disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+            >
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={handleReload}
+              disabled={!currentUrl}
+              aria-label="Reload page"
+              title="Reload"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#b4b0cd] hover:text-white hover:bg-white/[0.08] disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+            >
+              <RotateCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            </button>
+          </div>
+
+          {/* Omnibox */}
+          <form onSubmit={handleSubmit} className="relative flex-1 min-w-0">
+            <Lock
+              className="w-3.5 h-3.5 text-violet-300/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={addressInput}
+              onChange={(e) => setAddressInput(e.target.value)}
+              placeholder="Enter URL or search the web..."
+              aria-label="Proxy address bar"
+              className="w-full h-9 pl-9 pr-3 rounded-xl bg-white/[0.06] border border-white/[0.11] text-xs sm:text-sm text-white placeholder:text-[#8e8aad] focus:outline-none focus:border-violet-300/45"
+            />
+          </form>
+
+          {/* Active Transport Label & Window Actions */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {pageState && (
+              <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-medium text-[#b4b0cd] px-2">
+                <ShieldCheck className="w-3.5 h-3.5 text-violet-300" aria-hidden="true" />
+                {pageState.transport === 'epoxy-tls' ? 'Epoxy TLS' : 'Server Proxy'}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              aria-label="Proxy settings"
+              title="Proxy settings"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#b4b0cd] hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
+            >
+              <Settings className="w-4 h-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+              title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#b4b0cd] hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="w-4 h-4" aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onCloseTab}
+              aria-label="Close proxy tab"
+              title="Close tab"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#b4b0cd] hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {/* Viewport Stage */}
+        <div className="relative flex-1 min-h-0 bg-[#100f1a]">
+          {!currentUrl ? (
+            <div className="h-full flex flex-col items-center justify-center px-6 text-center">
+              <div className="w-14 h-14 rounded-2xl bg-white/[0.06] border border-white/[0.12] flex items-center justify-center mb-4">
+                <Globe className="w-6 h-6 text-violet-300" aria-hidden="true" />
+              </div>
+              <h2 className="font-display text-xl font-bold text-white tracking-tight">
+                Vesper Web Proxy
+              </h2>
+              <p className="text-xs sm:text-sm text-[#9e9bb8] mt-1.5 max-w-md">
+                Browse privately inside Vesper with MercuryWorkshop Epoxy TLS over Wisp and automatic server fallback.
+              </p>
+
+              <form onSubmit={handleSubmit} className="relative w-full max-w-md mt-6">
+                <Search
+                  className="w-4 h-4 text-[#9e9bb8] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={addressInput}
+                  onChange={(e) => setAddressInput(e.target.value)}
+                  placeholder="Search or enter https://..."
+                  className="w-full h-11 pl-11 pr-24 rounded-full bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8e8aad] focus:outline-none focus:border-violet-300/50"
+                />
+                <button
+                  type="submit"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 px-4 h-8 rounded-full bg-white/[0.14] hover:bg-white/[0.22] text-xs font-medium text-white transition-colors cursor-pointer"
+                >
+                  Open
+                </button>
+              </form>
+
+              <div className="flex flex-wrap items-center justify-center gap-2 mt-6 max-w-lg">
+                {QUICK_BOOKMARKS.map((site) => (
+                  <button
+                    key={site.url}
+                    type="button"
+                    onClick={() => navigateTo(site.url)}
+                    className="px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.1] text-xs font-medium text-[#d7d4eb] hover:text-white transition-colors cursor-pointer"
+                  >
+                    {site.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : errorMsg ? (
+            <div className="h-full flex flex-col items-center justify-center px-6 text-center">
+              <p className="text-sm font-medium text-rose-200 max-w-md">
+                {errorMsg}
+              </p>
+              <div className="flex items-center gap-3 mt-4">
+                <button
+                  type="button"
+                  onClick={handleReload}
+                  className="px-4 py-2 rounded-xl bg-white/[0.12] hover:bg-white/[0.2] border border-white/[0.16] text-xs font-medium text-white transition-colors cursor-pointer"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="px-4 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] text-xs font-medium text-[#cbc7e3] hover:text-white transition-colors cursor-pointer"
+                >
+                  Proxy Settings
+                </button>
+              </div>
+            </div>
+          ) : (
+            <iframe
+              ref={iframeRef}
+              title={`Proxy: ${currentUrl}`}
+              src={pageState?.srcDoc ? undefined : pageState?.iframeSrc}
+              srcDoc={pageState?.srcDoc}
+              sandbox="allow-scripts allow-forms allow-popups"
+              onLoad={() => setLoading(false)}
+              className="w-full h-full border-0 bg-white"
+            />
+          )}
+
+          {loading && currentUrl && (
+            <div
+              className="absolute inset-0 z-20 flex flex-col items-center justify-center"
+              style={{
+                background:
+                  'radial-gradient(circle at 55% 35%, #221f35 0%, #171525 55%, #100f1a 100%)',
+              }}
+            >
+              <div className="w-12 h-12 rounded-2xl bg-white/[0.07] border border-white/[0.14] flex items-center justify-center mb-4">
+                <Globe className="w-5 h-5 text-violet-200 animate-pulse" aria-hidden="true" />
+              </div>
+              <p className="text-sm font-semibold text-white">
+                Connecting through proxy...
+              </p>
+              <p className="text-xs text-[#9e9bb8] mt-1 max-w-xs truncate px-4">
+                {currentUrl}
+              </p>
+              <div className="mt-4 w-44 h-[3px] rounded-full bg-white/[0.1] overflow-hidden">
+                <div
+                  className="h-full w-1/2 rounded-full bg-gradient-to-r from-violet-300/70 via-white/80 to-violet-300/70"
+                  style={{
+                    animation: 'vesper-proxy-bar 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite',
+                  }}
+                />
+              </div>
+              <style>{`
+                @keyframes vesper-proxy-bar {
+                  0% { transform: translateX(-100%); }
+                  100% { transform: translateX(220%); }
+                }
+              `}</style>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

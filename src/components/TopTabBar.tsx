@@ -1,12 +1,13 @@
 import React from 'react';
-import { Gamepad2, Home, Plus, Settings, Star, Clock, X } from 'lucide-react';
+import { Gamepad2, Globe, Home, Plus, Settings, Star, Clock, X } from 'lucide-react';
 
 export interface WorkspaceTab {
   id: string;
   title: string;
-  kind: 'home' | 'games' | 'favorites' | 'recent' | 'settings' | 'game';
+  kind: 'home' | 'games' | 'favorites' | 'recent' | 'settings' | 'game' | 'proxy';
   gameSlug?: string;
   gameImage?: string;
+  proxyUrl?: string;
 }
 
 interface TopTabBarProps {
@@ -40,6 +41,8 @@ export function TopTabBar({
         return <Home className="w-3.5 h-3.5 shrink-0 text-violet-200/80" aria-hidden="true" />;
       case 'games':
         return <Gamepad2 className="w-3.5 h-3.5 shrink-0 text-violet-200/80" aria-hidden="true" />;
+      case 'proxy':
+        return <Globe className="w-3.5 h-3.5 shrink-0 text-violet-200/80" aria-hidden="true" />;
       case 'favorites':
         return <Star className="w-3.5 h-3.5 shrink-0 text-amber-300/90" aria-hidden="true" />;
       case 'recent':

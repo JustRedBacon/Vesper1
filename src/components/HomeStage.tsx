@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Gamepad2, Plus, Search, X } from 'lucide-react';
+import { Gamepad2, Globe, Plus, Search, X } from 'lucide-react';
+import { looksLikeUrl } from '../lib/epoxyProxy';
 import type { GameItem } from '../types/game';
 
 interface HomeStageProps {
@@ -9,6 +10,7 @@ interface HomeStageProps {
   pinnedSlugs: string[];
   onLaunchGame: (game: GameItem) => void;
   onSearchInCatalog: (query: string) => void;
+  onOpenProxy: (urlOrQuery?: string) => void;
   onAddPin: (slug: string) => void;
   onRemovePin: (slug: string) => void;
 }
@@ -36,6 +38,7 @@ export function HomeStage({
   pinnedSlugs,
   onLaunchGame,
   onSearchInCatalog,
+  onOpenProxy,
   onAddPin,
   onRemovePin,
 }: HomeStageProps) {
@@ -111,8 +114,18 @@ export function HomeStage({
       onSearchInCatalog('');
       return;
     }
+    if (looksLikeUrl(trimmed)) {
+      onOpenProxy(trimmed);
+      setQuery('');
+      return;
+    }
     if (quickResults.length === 1) {
       onLaunchGame(quickResults[0]);
+      setQuery('');
+      return;
+    }
+    if (quickResults.length === 0) {
+      onOpenProxy(trimmed);
       setQuery('');
       return;
     }
@@ -147,8 +160,8 @@ export function HomeStage({
               onChange={(e) => setQuery(e.target.value)}
               onFocus={() => setSearchFocused(true)}
               onBlur={() => window.setTimeout(() => setSearchFocused(false), 160)}
-              placeholder={`Search ${games.length || 500}+ games or enter a title`}
-              aria-label="Search games"
+              placeholder={`Search ${games.length || 500}+ games or enter a URL`}
+              aria-label="Search games or enter URL"
               className="w-full h-12 pl-12 pr-12 rounded-full bg-white/[0.06] border border-white/[0.13] backdrop-blur-xl text-sm text-white placeholder:text-[#9c98b6] focus:outline-none focus:border-violet-300/45 focus:bg-white/[0.09] transition-colors shadow-lg"
             />
             {query && (
@@ -163,54 +176,90 @@ export function HomeStage({
             )}
           </form>
 
-          {/* Instant Live Game Suggestions Dropdown */}
+          {/* Instant Live Game & Proxy Suggestions Dropdown */}
           {searchFocused && query.trim() && (
             <div className="absolute left-0 right-0 top-14 z-30 rounded-2xl border border-white/[0.12] bg-[#1a1829]/95 backdrop-blur-2xl shadow-2xl overflow-hidden text-left">
-              {quickResults.length > 0 ? (
-                <div className="p-1.5">
-                  {quickResults.map((game) => (
-                    <button
-                      key={game.slug}
-                      type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        onLaunchGame(game);
-                        setQuery('');
-                      }}
-                      className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] transition-colors cursor-pointer"
-                    >
-                      <img
-                        src={game.image}
-                        alt=""
-                        referrerPolicy="no-referrer"
-                        className="w-9 h-9 rounded-lg object-cover bg-white/[0.06] shrink-0"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-medium text-white truncate">
-                          {game.name}
-                        </p>
-                        <p className="text-xs text-[#9e9bb8] truncate">
-                          {game.author} <span aria-hidden="true">·</span> {game.category}
-                        </p>
-                      </div>
-                    </button>
-                  ))}
+              <div className="p-1.5 space-y-0.5">
+                {looksLikeUrl(query.trim()) && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      onOpenProxy(query.trim());
+                      setQuery('');
+                    }}
+                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-violet-400/15 hover:bg-violet-400/25 transition-colors cursor-pointer"
+                  >
+                    <div className="w-9 h-9 rounded-lg bg-violet-400/20 flex items-center justify-center shrink-0">
+                      <Globe className="w-4 h-4 text-violet-200" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-white truncate">
+                        Open {query.trim()}
+                      </p>
+                      <p className="text-xs text-violet-200/80 truncate">
+                        Browse via Vesper Epoxy TLS Proxy
+                      </p>
+                    </div>
+                  </button>
+                )}
+
+                {quickResults.map((game) => (
+                  <button
+                    key={game.slug}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      onLaunchGame(game);
+                      setQuery('');
+                    }}
+                    className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] transition-colors cursor-pointer"
+                  >
+                    <img
+                      src={game.image}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="w-9 h-9 rounded-lg object-cover bg-white/[0.06] shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-white truncate">
+                        {game.name}
+                      </p>
+                      <p className="text-xs text-[#9e9bb8] truncate">
+                        {game.author} <span aria-hidden="true">·</span> {game.category}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+
+                {quickResults.length > 0 && (
                   <button
                     type="button"
                     onMouseDown={(e) => {
                       e.preventDefault();
                       onSearchInCatalog(query.trim());
                     }}
-                    className="w-full mt-1 px-3 py-2 text-xs font-medium text-violet-300 hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
+                    className="w-full px-3 py-2 text-xs font-medium text-violet-300 hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
                   >
-                    See all results for &ldquo;{query.trim()}&rdquo;
+                    See all game results for &ldquo;{query.trim()}&rdquo;
                   </button>
-                </div>
-              ) : (
-                <div className="px-4 py-4 text-xs text-[#9e9bb8] text-center">
-                  No matching games found for &ldquo;{query.trim()}&rdquo;
-                </div>
-              )}
+                )}
+
+                {!looksLikeUrl(query.trim()) && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      onOpenProxy(query.trim());
+                      setQuery('');
+                    }}
+                    className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#cbc7e3] hover:text-white hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
+                  >
+                    <Globe className="w-3.5 h-3.5 text-violet-300" aria-hidden="true" />
+                    <span>Search the web for &ldquo;{query.trim()}&rdquo; via Proxy</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>

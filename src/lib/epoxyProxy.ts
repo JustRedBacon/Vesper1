@@ -1,0 +1,341 @@
+import EpoxyTransport from '@mercuryworkshop/epoxy-transport';
+import type { ProxySettings, SearchEngineId } from '../types/preferences';
+
+export interface ProxyLoadResult {
+  transport: 'epoxy-tls' | 'http-proxy';
+  finalUrl: string;
+  title?: string;
+  srcDoc?: string;
+  iframeSrc?: string;
+}
+
+export interface ProxyServerInfo {
+  epoxyTls: boolean;
+  wispAvailable: boolean;
+  wispPath: string;
+}
+
+let cachedServerInfo: ProxyServerInfo | null = null;
+const epoxyClients = new Map<string, Promise<EpoxyTransport>>();
+
+export async function getProxyServerInfo(): Promise<ProxyServerInfo> {
+  if (cachedServerInfo) return cachedServerInfo;
+  try {
+    const resp = await fetch('/api/proxy/info');
+    if (resp.ok) {
+      cachedServerInfo = (await resp.json()) as ProxyServerInfo;
+      return cachedServerInfo;
+    }
+  } catch {
+    // Fallback below
+  }
+  return { epoxyTls: true, wispAvailable: false, wispPath: '/wisp/' };
+}
+
+export function resolveWispUrl(customWispUrl?: string): string {
+  const trimmed = (customWispUrl || '').trim();
+  if (trimmed) {
+    let normalized = trimmed;
+    if (normalized.startsWith('https://')) {
+      normalized = `wss://${normalized.slice(8)}`;
+    } else if (normalized.startsWith('http://')) {
+      normalized = `ws://${normalized.slice(7)}`;
+    } else if (!normalized.startsWith('ws://') && !normalized.startsWith('wss://')) {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      normalized = normalized.startsWith('/')
+        ? `${proto}//${window.location.host}${normalized}`
+        : `wss://${normalized}`;
+    }
+    return normalized.endsWith('/') ? normalized : `${normalized}/`;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/wisp/`;
+}
+
+export function looksLikeUrl(rawInput: string): boolean {
+  const s = rawInput.trim();
+  if (!s || /\s/.test(s)) return false;
+  if (/^https?:\/\//i.test(s)) return true;
+  // domain.tld or domain.tld/path (skip pure decimal numbers like 2048 or 1.5)
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+([/:?#].*)?$/i.test(s) && !/^\d+(\.\d+)+$/.test(s);
+}
+
+export function resolveInputToUrl(
+  rawInput: string,
+  searchEngine: SearchEngineId = 'duckduckgo',
+): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return 'https://html.duckduckgo.com/html/';
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  if (looksLikeUrl(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  const q = encodeURIComponent(trimmed);
+  switch (searchEngine) {
+    case 'wikipedia':
+      return `https://en.wikipedia.org/w/index.php?search=${q}`;
+    case 'bing':
+      return `https://www.bing.com/search?q=${q}`;
+    case 'brave':
+      return `https://search.brave.com/search?q=${q}`;
+    case 'duckduckgo':
+    default:
+      return `https://html.duckduckgo.com/html/?q=${q}`;
+  }
+}
+
+async function getEpoxyClient(wispUrl: string): Promise<EpoxyTransport> {
+  const existing = epoxyClients.get(wispUrl);
+  if (existing) {
+    try {
+      const client = await existing;
+      if (client.ready) return client;
+    } catch {
+      epoxyClients.delete(wispUrl);
+    }
+  }
+
+  const initPromise = (async () => {
+    const client = new EpoxyTransport({
+      wisp: wispUrl,
+      redirect_limit: 5,
+    });
+    await client.init();
+    return client;
+  })();
+
+  epoxyClients.set(wispUrl, initPromise);
+  try {
+    return await initPromise;
+  } catch (err) {
+    epoxyClients.delete(wispUrl);
+    throw err;
+  }
+}
+
+async function readTransferrableText(
+  body: ReadableStream<Uint8Array> | ArrayBuffer | Blob | string | null | undefined,
+): Promise<string> {
+  if (!body) return '';
+  if (typeof body === 'string') return body;
+  if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
+  if (body instanceof Blob) return await body.text();
+  if (typeof ReadableStream !== 'undefined' && body instanceof ReadableStream) {
+    return await new Response(body).text();
+  }
+  return '';
+}
+
+function getHeaderValue(headers: [string, string][], key: string): string {
+  const lower = key.toLowerCase();
+  const match = headers.find(([k]) => k.toLowerCase() === lower);
+  return match ? match[1] : '';
+}
+
+function toSubresourceProxy(rawTarget: string, base: URL): string {
+  const trimmed = rawTarget.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('#') ||
+    /^(javascript:|data:|blob:|mailto:|tel:|about:)/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  try {
+    const resolved = new URL(trimmed, base);
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+      return trimmed;
+    }
+    return `${window.location.origin}/api/proxy?url=${encodeURIComponent(resolved.href)}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: string } {
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim() : base.hostname;
+
+  const navShim = `
+<script>
+(function () {
+  var BASE_URL = ${JSON.stringify(base.href).replace(/</g, '\\u003c')};
+  var ORIGIN = ${JSON.stringify(window.location.origin).replace(/</g, '\\u003c')};
+  function toAbs(u) {
+    try { return new URL(u, BASE_URL).href; } catch (e) { return u; }
+  }
+  function toProxied(u) {
+    if (!u || typeof u !== "string") return u;
+    if (/^(#|javascript:|data:|blob:|mailto:|tel:)/i.test(u)) return u;
+    if (u.indexOf("/api/proxy?url=") !== -1) return u;
+    try {
+      var parsed = new URL(u, BASE_URL);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return u;
+      return ORIGIN + "/api/proxy?url=" + encodeURIComponent(parsed.href);
+    } catch (e) {
+      return u;
+    }
+  }
+  document.addEventListener("click", function (ev) {
+    var el = ev.target && ev.target.closest ? ev.target.closest("a[href]") : null;
+    if (!el) return;
+    var rawHref = el.getAttribute("href");
+    if (!rawHref || rawHref.startsWith("#") || /^javascript:/i.test(rawHref)) return;
+    var absUrl = rawHref.indexOf("/api/proxy?url=") !== -1
+      ? decodeURIComponent(rawHref.split("/api/proxy?url=")[1])
+      : toAbs(rawHref);
+    if (/^https?:/i.test(absUrl)) {
+      ev.preventDefault();
+      window.parent.postMessage({ type: "vesper-proxy-nav", url: absUrl, title: "", navigate: true }, "*");
+    }
+  }, true);
+  document.addEventListener("submit", function (ev) {
+    var form = ev.target;
+    if (!form || form.tagName !== "FORM") return;
+    var rawAction = form.getAttribute("action") || BASE_URL;
+    var method = (form.getAttribute("method") || "GET").toUpperCase();
+    if (method === "GET") {
+      ev.preventDefault();
+      var target = new URL(
+        rawAction.indexOf("/api/proxy?url=") !== -1
+          ? decodeURIComponent(rawAction.split("/api/proxy?url=")[1])
+          : toAbs(rawAction)
+      );
+      var fd = new FormData(form);
+      fd.forEach(function (v, k) {
+        if (typeof v === "string") target.searchParams.set(k, v);
+      });
+      window.parent.postMessage({ type: "vesper-proxy-nav", url: target.href, title: "", navigate: true }, "*");
+    }
+  }, true);
+  if (window.fetch) {
+    var origFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      if (typeof input === "string") input = toProxied(input);
+      return origFetch(input, init);
+    };
+  }
+  window.open = function (u) {
+    if (typeof u === "string") {
+      window.parent.postMessage({ type: "vesper-proxy-nav", url: toAbs(u), title: "", navigate: true }, "*");
+    }
+    return null;
+  };
+})();
+</script>`;
+
+  let out = html
+    .replace(/<meta\b[^>]*http-equiv=["']content-security-policy["'][^>]*>/gi, '')
+    .replace(/\b(href|src|action|poster)=["']([^"']+)["']/gi, (_m, attr, val) => {
+      const next = toSubresourceProxy(val, base);
+      return `${attr}="${next}"`;
+    })
+    .replace(/\bsrcset=["']([^"']+)["']/gi, (_m, val) => {
+      const rewritten = String(val)
+        .split(',')
+        .map((part) => {
+          const pieces = part.trim().split(/\s+/);
+          if (!pieces[0]) return part;
+          pieces[0] = toSubresourceProxy(pieces[0], base);
+          return pieces.join(' ');
+        })
+        .join(', ');
+      return `srcset="${rewritten}"`;
+    });
+
+  if (/<head[^>]*>/i.test(out)) {
+    out = out.replace(/<head[^>]*>/i, (m) => `${m}${navShim}`);
+  } else {
+    out = `${navShim}${out}`;
+  }
+
+  return { html: out, title };
+}
+
+export async function loadUrlViaProxy(
+  targetUrl: string,
+  settings: ProxySettings,
+): Promise<ProxyLoadResult> {
+  const httpFallbackSrc = `/api/proxy?url=${encodeURIComponent(targetUrl)}`;
+
+  if (settings.mode === 'http') {
+    return {
+      transport: 'http-proxy',
+      finalUrl: targetUrl,
+      iframeSrc: httpFallbackSrc,
+    };
+  }
+
+  const info = await getProxyServerInfo();
+  const hasCustomWisp = Boolean(settings.wispUrl.trim());
+  const canTryEpoxy = info.wispAvailable || hasCustomWisp || settings.mode === 'epoxy';
+
+  if (canTryEpoxy) {
+    const wispUrl = resolveWispUrl(settings.wispUrl);
+    try {
+      const client = await getEpoxyClient(wispUrl);
+      let currentUrl = new URL(targetUrl);
+      let response = await client.request(
+        currentUrl,
+        'GET',
+        null,
+        [
+          ['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'],
+          ['accept-language', 'en-US,en;q=0.9'],
+        ],
+        undefined,
+      );
+
+      let hops = 0;
+      while (response.status >= 300 && response.status < 400 && hops < 5) {
+        const loc = getHeaderValue(response.headers, 'location');
+        if (!loc) break;
+        currentUrl = new URL(loc, currentUrl);
+        response = await client.request(
+          currentUrl,
+          'GET',
+          null,
+          [
+            ['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'],
+            ['accept-language', 'en-US,en;q=0.9'],
+          ],
+          undefined,
+        );
+        hops++;
+      }
+
+      const contentType = getHeaderValue(response.headers, 'content-type').toLowerCase();
+      if (contentType.includes('text/html') || contentType.includes('application/xhtml') || !contentType) {
+        const rawHtml = await readTransferrableText(response.body);
+        const { html, title } = rewriteEpoxyHtml(rawHtml, currentUrl);
+        return {
+          transport: 'epoxy-tls',
+          finalUrl: currentUrl.href,
+          title,
+          srcDoc: html,
+        };
+      }
+
+      return {
+        transport: 'epoxy-tls',
+        finalUrl: currentUrl.href,
+        iframeSrc: `/api/proxy?url=${encodeURIComponent(currentUrl.href)}`,
+      };
+    } catch (err) {
+      if (settings.mode === 'epoxy') {
+        const msg = err instanceof Error ? err.message : 'Unable to reach Wisp server';
+        throw new Error(
+          `Epoxy TLS connection to ${wispUrl} failed (${msg}). Set a reachable wss://.../wisp/ URL in Settings or switch Proxy Mode to Auto.`,
+        );
+      }
+    }
+  }
+
+  return {
+    transport: 'http-proxy',
+    finalUrl: targetUrl,
+    iframeSrc: httpFallbackSrc,
+  };
+}

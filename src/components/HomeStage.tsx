@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { Gamepad2, Globe, Plus, Search, X } from 'lucide-react';
 import { looksLikeUrl } from '../lib/epoxyProxy';
 import type { GameItem } from '../types/game';
@@ -136,18 +137,31 @@ export function HomeStage({
     <div className="relative z-10 flex flex-col items-center justify-center min-h-[calc(100vh-140px)] px-4 pb-24">
       <div className="w-full max-w-[560px] flex flex-col items-center text-center">
         {/* Greeting + Giant Clock */}
-        <p className="text-lg sm:text-xl font-medium text-[#e4e1f5] tracking-tight mb-1">
+        <motion.p
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+          className="text-lg sm:text-xl font-medium text-[#e4e1f5] tracking-tight mb-1"
+        >
           {greetingText}
-        </p>
-        <div
+        </motion.p>
+        <motion.div
+          initial={{ opacity: 0, scale: 0.96, y: 10 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          transition={{ duration: 0.36, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
           className="font-display font-extrabold text-[#dcdff5] leading-none tracking-tight tabular-nums select-none mb-8"
           style={{ fontSize: 'clamp(4.25rem, 11vw, 6.25rem)' }}
         >
           {clockText}
-        </div>
+        </motion.div>
 
         {/* Frosted Glass Search Pill */}
-        <div className="relative w-full mb-8">
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.32, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
+          className="relative w-full mb-8"
+        >
           <form onSubmit={handleSearchSubmit} className="relative">
             <Search
               className="w-4 h-4 text-[#9e9bb8] absolute left-5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -177,101 +191,118 @@ export function HomeStage({
           </form>
 
           {/* Instant Live Game & Proxy Suggestions Dropdown */}
-          {searchFocused && query.trim() && (
-            <div className="absolute left-0 right-0 top-14 z-30 rounded-2xl border border-white/[0.12] bg-[#1a1829]/95 backdrop-blur-2xl shadow-2xl overflow-hidden text-left">
-              <div className="p-1.5 space-y-0.5">
-                {looksLikeUrl(query.trim()) && (
-                  <button
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      onOpenProxy(query.trim());
-                      setQuery('');
-                    }}
-                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-violet-400/15 hover:bg-violet-400/25 transition-colors cursor-pointer"
-                  >
-                    <div className="w-9 h-9 rounded-lg bg-violet-400/20 flex items-center justify-center shrink-0">
-                      <Globe className="w-4 h-4 text-violet-200" aria-hidden="true" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium text-white truncate">
-                        Open {query.trim()}
-                      </p>
-                      <p className="text-xs text-violet-200/80 truncate">
-                        Browse via Vesper Epoxy TLS Proxy
-                      </p>
-                    </div>
-                  </button>
-                )}
+          <AnimatePresence>
+            {searchFocused && query.trim() && (
+              <motion.div
+                initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                className="absolute left-0 right-0 top-14 z-30 rounded-2xl border border-white/[0.12] bg-[#1a1829]/95 backdrop-blur-2xl shadow-2xl overflow-hidden text-left"
+              >
+                <div className="p-1.5 space-y-0.5">
+                  {looksLikeUrl(query.trim()) && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        onOpenProxy(query.trim());
+                        setQuery('');
+                      }}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-violet-400/15 hover:bg-violet-400/25 transition-colors cursor-pointer"
+                    >
+                      <div className="w-9 h-9 rounded-lg bg-violet-400/20 flex items-center justify-center shrink-0">
+                        <Globe className="w-4 h-4 text-violet-200" aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-white truncate">
+                          Open {query.trim()}
+                        </p>
+                        <p className="text-xs text-violet-200/80 truncate">
+                          Browse via Vesper Epoxy TLS Proxy
+                        </p>
+                      </div>
+                    </button>
+                  )}
 
-                {quickResults.map((game) => (
-                  <button
-                    key={game.slug}
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      onLaunchGame(game);
-                      setQuery('');
-                    }}
-                    className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] transition-colors cursor-pointer"
-                  >
-                    <img
-                      src={game.image}
-                      alt=""
-                      referrerPolicy="no-referrer"
-                      className="w-9 h-9 rounded-lg object-cover bg-white/[0.06] shrink-0"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium text-white truncate">
-                        {game.name}
-                      </p>
-                      <p className="text-xs text-[#9e9bb8] truncate">
-                        {game.author} <span aria-hidden="true">·</span> {game.category}
-                      </p>
-                    </div>
-                  </button>
-                ))}
+                  {quickResults.map((game) => (
+                    <button
+                      key={game.slug}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        onLaunchGame(game);
+                        setQuery('');
+                      }}
+                      className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] transition-colors cursor-pointer"
+                    >
+                      <img
+                        src={game.image}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="w-9 h-9 rounded-lg object-cover bg-white/[0.06] shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-white truncate">
+                          {game.name}
+                        </p>
+                        <p className="text-xs text-[#9e9bb8] truncate">
+                          {game.author} <span aria-hidden="true">·</span> {game.category}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
 
-                {quickResults.length > 0 && (
-                  <button
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      onSearchInCatalog(query.trim());
-                    }}
-                    className="w-full px-3 py-2 text-xs font-medium text-violet-300 hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
-                  >
-                    See all game results for &ldquo;{query.trim()}&rdquo;
-                  </button>
-                )}
+                  {quickResults.length > 0 && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        onSearchInCatalog(query.trim());
+                      }}
+                      className="w-full px-3 py-2 text-xs font-medium text-violet-300 hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
+                    >
+                      See all game results for &ldquo;{query.trim()}&rdquo;
+                    </button>
+                  )}
 
-                {!looksLikeUrl(query.trim()) && (
-                  <button
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      onOpenProxy(query.trim());
-                      setQuery('');
-                    }}
-                    className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#cbc7e3] hover:text-white hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
-                  >
-                    <Globe className="w-3.5 h-3.5 text-violet-300" aria-hidden="true" />
-                    <span>Search the web for &ldquo;{query.trim()}&rdquo; via Proxy</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+                  {!looksLikeUrl(query.trim()) && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        onOpenProxy(query.trim());
+                        setQuery('');
+                      }}
+                      className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#cbc7e3] hover:text-white hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
+                    >
+                      <Globe className="w-3.5 h-3.5 text-violet-300" aria-hidden="true" />
+                      <span>Search the web for &ldquo;{query.trim()}&rdquo; via Proxy</span>
+                    </button>
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </motion.div>
 
         {/* Quick-Launch Squircle Tiles */}
         <div className="grid grid-cols-3 sm:grid-cols-6 gap-4 sm:gap-5 w-full max-w-[520px]">
-          {pinnedGames.map((game) => (
-            <div key={game.slug} className="group relative flex flex-col items-center">
-              <button
+          {pinnedGames.map((game, idx) => (
+            <motion.div
+              key={game.slug}
+              initial={{ opacity: 0, y: 12, scale: 0.94 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ duration: 0.28, delay: 0.1 + idx * 0.035, ease: [0.16, 1, 0.3, 1] }}
+              className="group relative flex flex-col items-center"
+            >
+              <motion.button
+                whileHover={{ y: -3, scale: 1.04 }}
+                whileTap={{ scale: 0.95 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                 type="button"
                 onClick={() => onLaunchGame(game)}
-                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/[0.07] border border-white/[0.12] hover:bg-white/[0.14] hover:border-white/[0.24] hover:-translate-y-0.5 backdrop-blur-xl flex items-center justify-center overflow-hidden transition-all cursor-pointer shadow-lg"
+                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/[0.07] border border-white/[0.12] hover:bg-white/[0.14] hover:border-white/[0.24] backdrop-blur-xl flex items-center justify-center overflow-hidden transition-colors cursor-pointer shadow-lg"
                 aria-label={`Launch ${game.name}`}
               >
                 {!failedImages[game.slug] ? (
@@ -287,7 +318,7 @@ export function HomeStage({
                 ) : (
                   <Gamepad2 className="w-6 h-6 text-violet-200" aria-hidden="true" />
                 )}
-              </button>
+              </motion.button>
 
               <button
                 type="button"
@@ -302,92 +333,112 @@ export function HomeStage({
               <span className="mt-2 text-xs text-[#cbc7e3] truncate max-w-[74px]">
                 {game.name}
               </span>
-            </div>
+            </motion.div>
           ))}
 
           {pinnedGames.length < 6 && (
-            <div className="flex flex-col items-center">
-              <button
+            <motion.div
+              initial={{ opacity: 0, y: 12, scale: 0.94 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ duration: 0.28, delay: 0.1 + pinnedGames.length * 0.035, ease: [0.16, 1, 0.3, 1] }}
+              className="flex flex-col items-center"
+            >
+              <motion.button
+                whileHover={{ y: -3, scale: 1.04 }}
+                whileTap={{ scale: 0.95 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                 type="button"
                 onClick={() => setPickerOpen(true)}
                 aria-label="Add game shortcut"
-                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/[0.05] border border-white/[0.1] hover:bg-white/[0.12] hover:border-white/[0.2] backdrop-blur-xl flex items-center justify-center text-[#cbc7e3] hover:text-white transition-all cursor-pointer shadow-lg"
+                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/[0.05] border border-white/[0.1] hover:bg-white/[0.12] hover:border-white/[0.2] backdrop-blur-xl flex items-center justify-center text-[#cbc7e3] hover:text-white transition-colors cursor-pointer shadow-lg"
               >
                 <Plus className="w-5 h-5" aria-hidden="true" />
-              </button>
+              </motion.button>
               <span className="mt-2 text-xs text-[#cbc7e3]">Add</span>
-            </div>
+            </motion.div>
           )}
         </div>
       </div>
 
       {/* Add Shortcut Picker Modal */}
-      {pickerOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Pin a game to Home"
-          className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-[#0d0c16]/65 backdrop-blur-sm"
-        >
-          <div className="w-full max-w-lg rounded-2xl border border-white/[0.14] bg-[#1a1829]/95 backdrop-blur-2xl p-5 shadow-2xl">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="font-display text-base font-semibold text-white">
-                Pin a Game Shortcut
-              </h2>
-              <button
-                type="button"
-                onClick={() => {
-                  setPickerOpen(false);
-                  setPickerQuery('');
-                }}
-                aria-label="Close picker"
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-[#9e9bb8] hover:text-white hover:bg-white/[0.08] cursor-pointer"
-              >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
-            </div>
-
-            <input
-              type="text"
-              value={pickerQuery}
-              onChange={(e) => setPickerQuery(e.target.value)}
-              placeholder="Search games to pin..."
-              autoFocus
-              className="w-full h-10 px-3.5 mb-3 rounded-xl bg-white/[0.06] border border-white/[0.12] text-sm text-white placeholder:text-[#8e8aad] focus:outline-none focus:border-violet-300/50"
-            />
-
-            <div className="max-h-72 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2 pr-1">
-              {pickerResults.map((game) => (
+      <AnimatePresence>
+        {pickerOpen && (
+          <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Pin a game to Home"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-[#0d0c16]/65 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              className="w-full max-w-lg rounded-2xl border border-white/[0.14] bg-[#1a1829]/95 backdrop-blur-2xl p-5 shadow-2xl"
+            >
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="font-display text-base font-semibold text-white">
+                  Pin a Game Shortcut
+                </h2>
                 <button
-                  key={game.slug}
                   type="button"
                   onClick={() => {
-                    onAddPin(game.slug);
                     setPickerOpen(false);
                     setPickerQuery('');
                   }}
-                  className="flex items-center gap-3 p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.08] text-left transition-colors cursor-pointer"
+                  aria-label="Close picker"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[#9e9bb8] hover:text-white hover:bg-white/[0.08] cursor-pointer"
                 >
-                  <img
-                    src={game.image}
-                    alt=""
-                    referrerPolicy="no-referrer"
-                    className="w-9 h-9 rounded-lg object-cover shrink-0 bg-white/[0.06]"
-                  />
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-white truncate">
-                      {game.name}
-                    </p>
-                    <p className="text-[11px] text-[#9e9bb8] truncate">
-                      {game.category}
-                    </p>
-                  </div>
+                  <X className="w-4 h-4" aria-hidden="true" />
                 </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+              </div>
+
+              <input
+                type="text"
+                value={pickerQuery}
+                onChange={(e) => setPickerQuery(e.target.value)}
+                placeholder="Search games to pin..."
+                autoFocus
+                className="w-full h-10 px-3.5 mb-3 rounded-xl bg-white/[0.06] border border-white/[0.12] text-sm text-white placeholder:text-[#8e8aad] focus:outline-none focus:border-violet-300/50"
+              />
+
+              <div className="max-h-72 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2 pr-1">
+                {pickerResults.map((game) => (
+                  <button
+                    key={game.slug}
+                    type="button"
+                    onClick={() => {
+                      onAddPin(game.slug);
+                      setPickerOpen(false);
+                      setPickerQuery('');
+                    }}
+                    className="flex items-center gap-3 p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.08] text-left transition-colors cursor-pointer"
+                  >
+                    <img
+                      src={game.image}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="w-9 h-9 rounded-lg object-cover shrink-0 bg-white/[0.06]"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-white truncate">
+                        {game.name}
+                      </p>
+                      <p className="text-[11px] text-[#9e9bb8] truncate">
+                        {game.category}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

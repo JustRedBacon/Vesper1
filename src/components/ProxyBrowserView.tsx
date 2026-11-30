@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -24,7 +25,7 @@ interface ProxyBrowserViewProps {
   initialUrl?: string;
   isActive: boolean;
   proxySettings: ProxySettings;
-  onUpdateTabTitle: (title: string) => void;
+  onUpdateTabInfo: (title: string, url: string) => void;
   onOpenSettings: () => void;
   onCloseTab: () => void;
 }
@@ -43,7 +44,7 @@ export function ProxyBrowserView({
   initialUrl = '',
   isActive,
   proxySettings,
-  onUpdateTabTitle,
+  onUpdateTabInfo,
   onOpenSettings,
   onCloseTab,
 }: ProxyBrowserViewProps) {
@@ -62,6 +63,12 @@ export function ProxyBrowserView({
 
   const currentUrl = historyIndex >= 0 ? history[historyIndex] : '';
 
+  useEffect(() => {
+    if (!loading) return;
+    const safetyTimer = window.setTimeout(() => setLoading(false), 6500);
+    return () => window.clearTimeout(safetyTimer);
+  }, [loading, currentUrl]);
+
   const performLoad = useCallback(
     async (targetUrl: string) => {
       setLoading(true);
@@ -72,9 +79,9 @@ export function ProxyBrowserView({
         setAddressInput(result.finalUrl);
         try {
           const host = new URL(result.finalUrl).hostname.replace(/^www\./, '');
-          onUpdateTabTitle(result.title || host || 'Proxy');
+          onUpdateTabInfo(result.title || host || 'Proxy', result.finalUrl);
         } catch {
-          onUpdateTabTitle(result.title || 'Proxy');
+          onUpdateTabInfo(result.title || 'Proxy', result.finalUrl);
         }
         if (result.srcDoc) {
           setLoading(false);
@@ -84,7 +91,7 @@ export function ProxyBrowserView({
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load site');
       }
     },
-    [onUpdateTabTitle, proxySettings],
+    [onUpdateTabInfo, proxySettings],
   );
 
   const navigateTo = useCallback(
@@ -101,7 +108,6 @@ export function ProxyBrowserView({
     [historyIndex, performLoad, proxySettings.searchEngine],
   );
 
-  // Load initial URL on mount if provided
   useEffect(() => {
     if (initialUrl) {
       void performLoad(initialUrl);
@@ -109,7 +115,6 @@ export function ProxyBrowserView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabId]);
 
-  // Listen for navigation events inside the sandboxed iframe
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) {
@@ -126,15 +131,15 @@ export function ProxyBrowserView({
         setAddressInput(data.url);
         try {
           const host = new URL(data.url).hostname.replace(/^www\./, '');
-          onUpdateTabTitle(data.title || host || 'Proxy');
+          onUpdateTabInfo(data.title || host || 'Proxy', data.url);
         } catch {
-          if (data.title) onUpdateTabTitle(data.title);
+          if (data.title) onUpdateTabInfo(data.title, data.url);
         }
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [navigateTo, onUpdateTabTitle]);
+  }, [navigateTo, onUpdateTabInfo]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -183,8 +188,11 @@ export function ProxyBrowserView({
   };
 
   return (
-    <div
+    <motion.div
       ref={containerRef}
+      initial={false}
+      animate={isActive ? { opacity: 1, y: 0 } : { opacity: 0, y: 6 }}
+      transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
       className={`${
         isActive ? 'flex' : 'hidden'
       } relative z-10 flex-col w-full px-3 sm:px-5 pb-20`}
@@ -226,7 +234,6 @@ export function ProxyBrowserView({
             </button>
           </div>
 
-          {/* Omnibox */}
           <form onSubmit={handleSubmit} className="relative flex-1 min-w-0">
             <Lock
               className="w-3.5 h-3.5 text-violet-300/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -238,11 +245,10 @@ export function ProxyBrowserView({
               onChange={(e) => setAddressInput(e.target.value)}
               placeholder="Enter URL or search the web..."
               aria-label="Proxy address bar"
-              className="w-full h-9 pl-9 pr-3 rounded-xl bg-white/[0.06] border border-white/[0.11] text-xs sm:text-sm text-white placeholder:text-[#8e8aad] focus:outline-none focus:border-violet-300/45"
+              className="w-full h-9 pl-9 pr-3 rounded-xl bg-white/[0.06] border border-white/[0.11] text-xs sm:text-sm text-white placeholder:text-[#8e8aad] focus:outline-none focus:border-violet-300/45 transition-colors"
             />
           </form>
 
-          {/* Active Transport Label & Window Actions */}
           <div className="flex items-center gap-1.5 shrink-0">
             {pageState && (
               <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-medium text-[#b4b0cd] px-2">
@@ -287,7 +293,12 @@ export function ProxyBrowserView({
         {/* Viewport Stage */}
         <div className="relative flex-1 min-h-0 bg-[#100f1a]">
           {!currentUrl ? (
-            <div className="h-full flex flex-col items-center justify-center px-6 text-center">
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+              className="h-full flex flex-col items-center justify-center px-6 text-center"
+            >
               <div className="w-14 h-14 rounded-2xl bg-white/[0.06] border border-white/[0.12] flex items-center justify-center mb-4">
                 <Globe className="w-6 h-6 text-violet-300" aria-hidden="true" />
               </div>
@@ -308,31 +319,39 @@ export function ProxyBrowserView({
                   value={addressInput}
                   onChange={(e) => setAddressInput(e.target.value)}
                   placeholder="Search or enter https://..."
-                  className="w-full h-11 pl-11 pr-24 rounded-full bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8e8aad] focus:outline-none focus:border-violet-300/50"
+                  className="w-full h-11 pl-11 pr-24 rounded-full bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8e8aad] focus:outline-none focus:border-violet-300/50 transition-colors"
                 />
-                <button
+                <motion.button
+                  whileTap={{ scale: 0.96 }}
                   type="submit"
                   className="absolute right-1.5 top-1/2 -translate-y-1/2 px-4 h-8 rounded-full bg-white/[0.14] hover:bg-white/[0.22] text-xs font-medium text-white transition-colors cursor-pointer"
                 >
                   Open
-                </button>
+                </motion.button>
               </form>
 
               <div className="flex flex-wrap items-center justify-center gap-2 mt-6 max-w-lg">
                 {QUICK_BOOKMARKS.map((site) => (
-                  <button
+                  <motion.button
                     key={site.url}
+                    whileHover={{ y: -2 }}
+                    whileTap={{ scale: 0.96 }}
                     type="button"
                     onClick={() => navigateTo(site.url)}
                     className="px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.1] text-xs font-medium text-[#d7d4eb] hover:text-white transition-colors cursor-pointer"
                   >
                     {site.label}
-                  </button>
+                  </motion.button>
                 ))}
               </div>
-            </div>
+            </motion.div>
           ) : errorMsg ? (
-            <div className="h-full flex flex-col items-center justify-center px-6 text-center">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              className="h-full flex flex-col items-center justify-center px-6 text-center"
+            >
               <p className="text-sm font-medium text-rose-200 max-w-md">
                 {errorMsg}
               </p>
@@ -352,54 +371,60 @@ export function ProxyBrowserView({
                   Proxy Settings
                 </button>
               </div>
-            </div>
+            </motion.div>
           ) : (
             <iframe
               ref={iframeRef}
               title={`Proxy: ${currentUrl}`}
               src={pageState?.srcDoc ? undefined : pageState?.iframeSrc}
               srcDoc={pageState?.srcDoc}
-              sandbox="allow-scripts allow-forms allow-popups"
+              sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"
               onLoad={() => setLoading(false)}
               className="w-full h-full border-0 bg-white"
             />
           )}
 
-          {loading && currentUrl && (
-            <div
-              className="absolute inset-0 z-20 flex flex-col items-center justify-center"
-              style={{
-                background:
-                  'radial-gradient(circle at 55% 35%, #221f35 0%, #171525 55%, #100f1a 100%)',
-              }}
-            >
-              <div className="w-12 h-12 rounded-2xl bg-white/[0.07] border border-white/[0.14] flex items-center justify-center mb-4">
-                <Globe className="w-5 h-5 text-violet-200 animate-pulse" aria-hidden="true" />
-              </div>
-              <p className="text-sm font-semibold text-white">
-                Connecting through proxy...
-              </p>
-              <p className="text-xs text-[#9e9bb8] mt-1 max-w-xs truncate px-4">
-                {currentUrl}
-              </p>
-              <div className="mt-4 w-44 h-[3px] rounded-full bg-white/[0.1] overflow-hidden">
-                <div
-                  className="h-full w-1/2 rounded-full bg-gradient-to-r from-violet-300/70 via-white/80 to-violet-300/70"
-                  style={{
-                    animation: 'vesper-proxy-bar 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite',
-                  }}
-                />
-              </div>
-              <style>{`
-                @keyframes vesper-proxy-bar {
-                  0% { transform: translateX(-100%); }
-                  100% { transform: translateX(220%); }
-                }
-              `}</style>
-            </div>
-          )}
+          <AnimatePresence>
+            {loading && currentUrl && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.22 }}
+                className="absolute inset-0 z-20 flex flex-col items-center justify-center"
+                style={{
+                  background:
+                    'radial-gradient(circle at 55% 35%, #221f35 0%, #171525 55%, #100f1a 100%)',
+                }}
+              >
+                <div className="w-12 h-12 rounded-2xl bg-white/[0.07] border border-white/[0.14] flex items-center justify-center mb-4">
+                  <Globe className="w-5 h-5 text-violet-200 animate-pulse" aria-hidden="true" />
+                </div>
+                <p className="text-sm font-semibold text-white">
+                  Connecting through proxy...
+                </p>
+                <p className="text-xs text-[#9e9bb8] mt-1 max-w-xs truncate px-4">
+                  {currentUrl}
+                </p>
+                <div className="mt-4 w-44 h-[3px] rounded-full bg-white/[0.1] overflow-hidden">
+                  <div
+                    className="h-full w-1/2 rounded-full bg-gradient-to-r from-violet-300/70 via-white/80 to-violet-300/70"
+                    style={{
+                      animation: 'vesper-proxy-bar 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite',
+                    }}
+                  />
+                </div>
+                <style>{`
+                  @keyframes vesper-proxy-bar {
+                    0% { transform: translateX(-100%); }
+                    100% { transform: translateX(220%); }
+                  }
+                `}</style>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       </div>
-    </div>
+    </motion.div>
   );
 }

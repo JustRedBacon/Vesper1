@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { HalftoneWaveCanvas } from './components/HalftoneWaveCanvas';
 import { LoadingScreen } from './components/LoadingScreen';
 import { TopTabBar, type WorkspaceTab } from './components/TopTabBar';
@@ -27,8 +28,11 @@ const CLOCK_24H_KEY = 'quasar.arcade.clock24h.v1';
 const WAVE_ANIM_KEY = 'quasar.arcade.waveAnim.v1';
 const BG_SETTINGS_KEY = 'vesper.background.v1';
 const PROXY_SETTINGS_KEY = 'vesper.proxy.v1';
+const TABS_STORAGE_KEY = 'vesper.tabs.v1';
+const ACTIVE_TAB_STORAGE_KEY = 'vesper.activeTab.v1';
 
 const DEFAULT_PINS = ['slope', '2048', 'retro-bowl', 'monkey-mart', 'polytrack'];
+const DEFAULT_TABS: WorkspaceTab[] = [{ id: 'home-1', title: 'New tab', kind: 'home' }];
 
 function readStringArray(
   key: string,
@@ -59,6 +63,46 @@ function readLegacyString(key: string, legacyKey: string): string {
   return localStorage.getItem(key) || localStorage.getItem(legacyKey) || '';
 }
 
+function readSavedTabs(): WorkspaceTab[] {
+  try {
+    const raw = localStorage.getItem(TABS_STORAGE_KEY);
+    if (!raw) return DEFAULT_TABS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_TABS;
+    const validKinds = new Set([
+      'home',
+      'games',
+      'favorites',
+      'recent',
+      'settings',
+      'game',
+      'proxy',
+    ]);
+    const filtered = parsed.filter(
+      (t): t is WorkspaceTab =>
+        Boolean(t) &&
+        typeof t.id === 'string' &&
+        typeof t.title === 'string' &&
+        validKinds.has(t.kind),
+    );
+    return filtered.length > 0 ? filtered : DEFAULT_TABS;
+  } catch {
+    return DEFAULT_TABS;
+  }
+}
+
+function readSavedActiveTab(initialTabs: WorkspaceTab[]): string {
+  try {
+    const saved = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
+    if (saved && initialTabs.some((t) => t.id === saved)) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return initialTabs[0]?.id || 'home-1';
+}
+
 export default function App() {
   const [games, setGames] = useState<GameItem[]>([]);
   const [categories, setCategories] = useState<{ name: GameCategory; count: number }[]>([]);
@@ -70,10 +114,10 @@ export default function App() {
     return hasQueryGame || reduced;
   });
 
-  const [tabs, setTabs] = useState<WorkspaceTab[]>([
-    { id: 'home-1', title: 'New tab', kind: 'home' },
-  ]);
-  const [activeTabId, setActiveTabId] = useState('home-1');
+  const [tabs, setTabs] = useState<WorkspaceTab[]>(readSavedTabs);
+  const [activeTabId, setActiveTabId] = useState<string>(() =>
+    readSavedActiveTab(readSavedTabs()),
+  );
   const [catalogSearchSeed, setCatalogSearchSeed] = useState('');
 
   const [favorites, setFavorites] = useState<string[]>(() =>
@@ -125,6 +169,23 @@ export default function App() {
     }
     return DEFAULT_PROXY_SETTINGS;
   });
+
+  // Persist open workspace tabs and active tab across page refreshes
+  useEffect(() => {
+    try {
+      localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(tabs));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [tabs]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTabId);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [activeTabId]);
 
   useEffect(() => {
     if (minSplashDone) return;
@@ -402,11 +463,14 @@ export default function App() {
     [tabs],
   );
 
-  const updateTabTitle = useCallback((id: string, title: string) => {
-    setTabs((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, title } : t)),
-    );
-  }, []);
+  const updateProxyTabInfo = useCallback(
+    (id: string, title: string, proxyUrl: string) => {
+      setTabs((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, title, proxyUrl } : t)),
+      );
+    },
+    [],
+  );
 
   const activeDockSection: DockSection =
     activeTab?.kind === 'games' ||
@@ -420,151 +484,181 @@ export default function App() {
   const showLoadingScreen = !minSplashDone || (loading && games.length === 0);
 
   return (
-    <div className="relative min-h-screen w-full overflow-x-hidden bg-[#12111d] text-[#eceaf8]">
-      <HalftoneWaveCanvas
-        settings={backgroundSettings}
-        subtle={activeTab?.kind !== 'home' && activeTab?.kind !== 'settings'}
-      />
-
-      {/* Clean Vesper Loading Screen */}
-      <LoadingScreen
-        visible={showLoadingScreen}
-        statusText={loading ? 'Loading game library...' : 'Starting Vesper...'}
-      />
-
-      {/* Browser-Style Top Tab Bar */}
-      <TopTabBar
-        tabs={tabs}
-        activeTabId={activeTab?.id || ''}
-        onSelectTab={selectTab}
-        onCloseTab={closeTab}
-        onNewTab={openNewHomeTab}
-      />
-
-      {/* Active Workspace Stage */}
-      <main>
-        {activeTab?.kind === 'home' && (
-          <HomeStage
-            userName={userName}
-            use24Hour={use24Hour}
-            games={games}
-            pinnedSlugs={pinnedSlugs}
-            onLaunchGame={launchGameTab}
-            onSearchInCatalog={(q) => openSectionTab('games', q)}
-            onOpenProxy={(input) => openProxyTab(input)}
-            onAddPin={addPin}
-            onRemovePin={removePin}
-          />
-        )}
-
-        {(activeTab?.kind === 'games' ||
-          activeTab?.kind === 'favorites' ||
-          activeTab?.kind === 'recent') && (
-          <GamesBrowserView
-            key={`${activeTab.kind}-${catalogSearchSeed}`}
-            mode={activeTab.kind}
-            games={games}
-            categories={categories}
-            favoriteSet={favoriteSet}
-            recentOrderMap={recentOrderMap}
-            initialQuery={activeTab.kind === 'games' ? catalogSearchSeed : ''}
-            loading={loading}
-            error={error}
-            onRetry={fetchCatalog}
-            onLaunchGame={launchGameTab}
-            onToggleFavorite={toggleFavorite}
-          />
-        )}
-
-        {activeTab?.kind === 'settings' && (
-          <SettingsView
-            userName={userName}
-            use24Hour={use24Hour}
-            backgroundSettings={backgroundSettings}
-            proxySettings={proxySettings}
-            onSaveName={(name) => {
-              setUserName(name);
-              localStorage.setItem(NAME_KEY, name);
-            }}
-            onToggle24Hour={(val) => {
-              setUse24Hour(val);
-              localStorage.setItem(CLOCK_24H_KEY, String(val));
-            }}
-            onUpdateBackground={(next) => {
-              setBackgroundSettings(next);
-              try {
-                localStorage.setItem(BG_SETTINGS_KEY, JSON.stringify(next));
-              } catch {
-                // Ignore storage quota errors
-              }
-            }}
-            onUpdateProxy={(next) => {
-              setProxySettings(next);
-              try {
-                localStorage.setItem(PROXY_SETTINGS_KEY, JSON.stringify(next));
-              } catch {
-                // Ignore storage quota errors
-              }
-            }}
-            onResetShortcuts={() => {
-              setPinnedSlugs(DEFAULT_PINS);
-              writeStringArray(PINS_KEY, DEFAULT_PINS);
-            }}
-          />
-        )}
-
-        {/* Keep open game tabs mounted so switching tabs preserves game state */}
-        {openGameTabs.map(({ tab, game }) => (
-          <GameTabPlayer
-            key={tab.id}
-            game={game}
-            isActive={activeTab?.id === tab.id}
-            isFavorite={favoriteSet.has(game.slug)}
-            isPinned={pinnedSet.has(game.slug)}
-            onToggleFavorite={toggleFavorite}
-            onTogglePin={togglePin}
-            onCloseTab={() => closeTab(tab.id)}
-          />
-        ))}
-
-        {/* Keep open proxy tabs mounted so switching tabs preserves page state */}
-        {openProxyTabs.map((tab) => (
-          <ProxyBrowserView
-            key={tab.id}
-            tabId={tab.id}
-            initialUrl={tab.proxyUrl}
-            isActive={activeTab?.id === tab.id}
-            proxySettings={proxySettings}
-            onUpdateTabTitle={(title) => updateTabTitle(tab.id, title)}
-            onOpenSettings={() => openSectionTab('settings')}
-            onCloseTab={() => closeTab(tab.id)}
-          />
-        ))}
-      </main>
-
-      {/* First-Visit Onboarding Card */}
-      {!showLoadingScreen && showWelcome && (
-        <WelcomeModal
-          onComplete={(name) => {
-            setUserName(name);
-            localStorage.setItem(NAME_KEY, name);
-            localStorage.setItem(ONBOARDED_KEY, '1');
-            setShowWelcome(false);
-          }}
-          onSkip={() => {
-            localStorage.setItem(ONBOARDED_KEY, '1');
-            setShowWelcome(false);
-          }}
+    <MotionConfig reducedMotion="user">
+      <div className="relative min-h-screen w-full overflow-x-hidden bg-[#12111d] text-[#eceaf8]">
+        <HalftoneWaveCanvas
+          settings={backgroundSettings}
+          subtle={activeTab?.kind !== 'home' && activeTab?.kind !== 'settings'}
         />
-      )}
 
-      {/* Floating Bottom Glass Dock */}
-      <BottomDock
-        activeSection={activeDockSection}
-        onGoHome={openNewHomeTab}
-        onOpenSection={(section) => openSectionTab(section)}
-        onPlayRandom={playRandomGame}
-      />
-    </div>
+        {/* Clean Vesper Loading Screen */}
+        <LoadingScreen
+          visible={showLoadingScreen}
+          statusText={loading ? 'Loading game library...' : 'Starting Vesper...'}
+        />
+
+        {/* Browser-Style Top Tab Bar */}
+        <TopTabBar
+          tabs={tabs}
+          activeTabId={activeTab?.id || ''}
+          onSelectTab={selectTab}
+          onCloseTab={closeTab}
+          onNewTab={openNewHomeTab}
+        />
+
+        {/* Active Workspace Stage */}
+        <main>
+          <AnimatePresence mode="wait">
+            {activeTab?.kind === 'home' && (
+              <motion.div
+                key="stage-home"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <HomeStage
+                  userName={userName}
+                  use24Hour={use24Hour}
+                  games={games}
+                  pinnedSlugs={pinnedSlugs}
+                  onLaunchGame={launchGameTab}
+                  onSearchInCatalog={(q) => openSectionTab('games', q)}
+                  onOpenProxy={(input) => openProxyTab(input)}
+                  onAddPin={addPin}
+                  onRemovePin={removePin}
+                />
+              </motion.div>
+            )}
+
+            {(activeTab?.kind === 'games' ||
+              activeTab?.kind === 'favorites' ||
+              activeTab?.kind === 'recent') && (
+              <motion.div
+                key={`stage-${activeTab.kind}`}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <GamesBrowserView
+                  key={`${activeTab.kind}-${catalogSearchSeed}`}
+                  mode={activeTab.kind}
+                  games={games}
+                  categories={categories}
+                  favoriteSet={favoriteSet}
+                  recentOrderMap={recentOrderMap}
+                  initialQuery={activeTab.kind === 'games' ? catalogSearchSeed : ''}
+                  loading={loading}
+                  error={error}
+                  onRetry={fetchCatalog}
+                  onLaunchGame={launchGameTab}
+                  onToggleFavorite={toggleFavorite}
+                />
+              </motion.div>
+            )}
+
+            {activeTab?.kind === 'settings' && (
+              <motion.div
+                key="stage-settings"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <SettingsView
+                  userName={userName}
+                  use24Hour={use24Hour}
+                  backgroundSettings={backgroundSettings}
+                  proxySettings={proxySettings}
+                  onSaveName={(name) => {
+                    setUserName(name);
+                    localStorage.setItem(NAME_KEY, name);
+                  }}
+                  onToggle24Hour={(val) => {
+                    setUse24Hour(val);
+                    localStorage.setItem(CLOCK_24H_KEY, String(val));
+                  }}
+                  onUpdateBackground={(next) => {
+                    setBackgroundSettings(next);
+                    try {
+                      localStorage.setItem(BG_SETTINGS_KEY, JSON.stringify(next));
+                    } catch {
+                      // Ignore storage quota errors
+                    }
+                  }}
+                  onUpdateProxy={(next) => {
+                    setProxySettings(next);
+                    try {
+                      localStorage.setItem(PROXY_SETTINGS_KEY, JSON.stringify(next));
+                    } catch {
+                      // Ignore storage quota errors
+                    }
+                  }}
+                  onResetShortcuts={() => {
+                    setPinnedSlugs(DEFAULT_PINS);
+                    writeStringArray(PINS_KEY, DEFAULT_PINS);
+                  }}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Keep open game tabs mounted so switching tabs preserves game state */}
+          {openGameTabs.map(({ tab, game }) => (
+            <GameTabPlayer
+              key={tab.id}
+              game={game}
+              isActive={activeTab?.id === tab.id}
+              isFavorite={favoriteSet.has(game.slug)}
+              isPinned={pinnedSet.has(game.slug)}
+              onToggleFavorite={toggleFavorite}
+              onTogglePin={togglePin}
+              onCloseTab={() => closeTab(tab.id)}
+            />
+          ))}
+
+          {/* Keep open proxy tabs mounted so switching tabs preserves page state */}
+          {openProxyTabs.map((tab) => (
+            <ProxyBrowserView
+              key={tab.id}
+              tabId={tab.id}
+              initialUrl={tab.proxyUrl}
+              isActive={activeTab?.id === tab.id}
+              proxySettings={proxySettings}
+              onUpdateTabInfo={(title, url) => updateProxyTabInfo(tab.id, title, url)}
+              onOpenSettings={() => openSectionTab('settings')}
+              onCloseTab={() => closeTab(tab.id)}
+            />
+          ))}
+        </main>
+
+        {/* First-Visit Onboarding Card */}
+        <AnimatePresence>
+          {!showLoadingScreen && showWelcome && (
+            <WelcomeModal
+              onComplete={(name) => {
+                setUserName(name);
+                localStorage.setItem(NAME_KEY, name);
+                localStorage.setItem(ONBOARDED_KEY, '1');
+                setShowWelcome(false);
+              }}
+              onSkip={() => {
+                localStorage.setItem(ONBOARDED_KEY, '1');
+                setShowWelcome(false);
+              }}
+            />
+          )}
+        </AnimatePresence>
+
+        {/* Floating Bottom Glass Dock */}
+        <BottomDock
+          activeSection={activeDockSection}
+          onGoHome={openNewHomeTab}
+          onOpenSection={(section) => openSectionTab(section)}
+          onPlayRandom={playRandomGame}
+        />
+      </div>
+    </MotionConfig>
   );
 }

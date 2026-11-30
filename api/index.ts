@@ -781,7 +781,11 @@ async function validateProxyUrl(rawUrl: string): Promise<URL> {
   return parsed;
 }
 
-function toProxyEndpoint(rawTarget: string, base: URL): string {
+function toProxyEndpoint(
+  rawTarget: string,
+  base: URL,
+  proxyOrigin = "",
+): string {
   const trimmed = rawTarget.trim();
   if (
     !trimmed ||
@@ -795,38 +799,99 @@ function toProxyEndpoint(rawTarget: string, base: URL): string {
     if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
       return trimmed;
     }
-    return `/api/proxy?url=${encodeURIComponent(resolved.href)}`;
+    return `${proxyOrigin}/api/proxy?url=${encodeURIComponent(resolved.href)}`;
   } catch {
     return trimmed;
   }
 }
 
-function rewriteProxyCss(css: string, base: URL): string {
+function rewriteProxyCss(css: string, base: URL, proxyOrigin = ""): string {
   return css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (_m, q, assetUrl) => {
-    const next = toProxyEndpoint(assetUrl, base);
+    const next = toProxyEndpoint(assetUrl, base, proxyOrigin);
     return `url(${q}${next}${q})`;
   });
 }
 
-function rewriteProxyHtml(html: string, base: URL): string {
+function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
   const navShim = `
 <script>
 (function () {
   var BASE_URL = ${JSON.stringify(base.href).replace(/</g, "\\u003c")};
+  var PROXY_ORIGIN = ${JSON.stringify(proxyOrigin).replace(/</g, "\\u003c")};
+  function getOriginPrefix() {
+    if (PROXY_ORIGIN) return PROXY_ORIGIN;
+    try {
+      if (window.location.origin && window.location.origin !== "null") {
+        return window.location.origin;
+      }
+    } catch (e) {}
+    return "";
+  }
   function toAbs(u) {
     try { return new URL(u, BASE_URL).href; } catch (e) { return u; }
   }
   function toProxied(u) {
     if (!u || typeof u !== "string") return u;
-    if (/^(#|javascript:|data:|blob:|mailto:|tel:|\\/api\\/proxy)/i.test(u)) return u;
+    if (/^(#|javascript:|data:|blob:|mailto:|tel:)/i.test(u)) return u;
+    if (u.indexOf("/api/proxy?url=") !== -1) {
+      if (u.startsWith("/")) return getOriginPrefix() + u;
+      return u;
+    }
     try {
       var parsed = new URL(u, BASE_URL);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return u;
-      return "/api/proxy?url=" + encodeURIComponent(parsed.href);
+      return getOriginPrefix() + "/api/proxy?url=" + encodeURIComponent(parsed.href);
     } catch (e) {
       return u;
     }
   }
+  // Safe in-memory storage & cookie polyfills when running in an isolated sandbox origin
+  function makeMemoryStorage() {
+    var map = Object.create(null);
+    return {
+      getItem: function (k) { return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null; },
+      setItem: function (k, v) { map[String(k)] = String(v); },
+      removeItem: function (k) { delete map[String(k)]; },
+      clear: function () { map = Object.create(null); },
+      key: function (i) { return Object.keys(map)[i] || null; },
+      get length() { return Object.keys(map).length; }
+    };
+  }
+  try { void window.localStorage.length; } catch (e) {
+    try { Object.defineProperty(window, "localStorage", { value: makeMemoryStorage(), configurable: true }); } catch (err) {}
+  }
+  try { void window.sessionStorage.length; } catch (e) {
+    try { Object.defineProperty(window, "sessionStorage", { value: makeMemoryStorage(), configurable: true }); } catch (err) {}
+  }
+  try { void document.cookie; } catch (e) {
+    try {
+      var memCookie = "";
+      Object.defineProperty(document, "cookie", {
+        get: function () { return memCookie; },
+        set: function (v) { memCookie = String(v || ""); },
+        configurable: true
+      });
+    } catch (err) {}
+  }
+  try {
+    var origPush = history.pushState.bind(history);
+    var origReplace = history.replaceState.bind(history);
+    history.pushState = function (s, t, u) {
+      if (typeof u === "string") {
+        BASE_URL = toAbs(u);
+        try { window.parent.postMessage({ type: "vesper-proxy-nav", url: BASE_URL, title: document.title || "" }, "*"); } catch (e) {}
+      }
+      try { return origPush(s, t, toProxied(typeof u === "string" ? u : BASE_URL)); } catch (e) {}
+    };
+    history.replaceState = function (s, t, u) {
+      if (typeof u === "string") {
+        BASE_URL = toAbs(u);
+        try { window.parent.postMessage({ type: "vesper-proxy-nav", url: BASE_URL, title: document.title || "" }, "*"); } catch (e) {}
+      }
+      try { return origReplace(s, t, toProxied(typeof u === "string" ? u : BASE_URL)); } catch (e) {}
+    };
+  } catch (e) {}
+
   try {
     window.parent.postMessage({ type: "vesper-proxy-nav", url: BASE_URL, title: document.title || "" }, "*");
   } catch (e) {}
@@ -840,14 +905,42 @@ function rewriteProxyHtml(html: string, base: URL): string {
     if (!el) return;
     var rawHref = el.getAttribute("href");
     if (!rawHref || rawHref.startsWith("#") || /^javascript:/i.test(rawHref)) return;
-    if (el.getAttribute("target") === "_blank") el.removeAttribute("target");
-    var absUrl = rawHref.startsWith("/api/proxy?url=")
-      ? decodeURIComponent(rawHref.slice("/api/proxy?url=".length))
+    var tAttr = (el.getAttribute("target") || "").toLowerCase();
+    if (tAttr === "_blank" || tAttr === "_top" || tAttr === "_parent") {
+      el.removeAttribute("target");
+    }
+    var absUrl = rawHref.indexOf("/api/proxy?url=") !== -1
+      ? decodeURIComponent(rawHref.split("/api/proxy?url=")[1])
       : toAbs(rawHref);
     if (/^https?:/i.test(absUrl)) {
+      ev.preventDefault();
       try {
-        window.parent.postMessage({ type: "vesper-proxy-nav", url: absUrl, title: "" }, "*");
+        window.parent.postMessage({ type: "vesper-proxy-nav", url: absUrl, title: "", navigate: true }, "*");
+      } catch (e) {
+        location.href = toProxied(absUrl);
+      }
+    }
+  }, true);
+  document.addEventListener("submit", function (ev) {
+    var form = ev.target;
+    if (!form || form.tagName !== "FORM") return;
+    var rawAction = form.getAttribute("action") || BASE_URL;
+    var actionAbs = rawAction.indexOf("/api/proxy?url=") !== -1
+      ? decodeURIComponent(rawAction.split("/api/proxy?url=")[1])
+      : toAbs(rawAction);
+    var method = (form.getAttribute("method") || "GET").toUpperCase();
+    if (method === "GET") {
+      ev.preventDefault();
+      try {
+        var target = new URL(actionAbs);
+        var fd = new FormData(form);
+        fd.forEach(function (v, k) {
+          if (typeof v === "string") target.searchParams.set(k, v);
+        });
+        window.parent.postMessage({ type: "vesper-proxy-nav", url: target.href, title: "", navigate: true }, "*");
       } catch (e) {}
+    } else {
+      form.setAttribute("action", toProxied(actionAbs));
     }
   }, true);
   if (window.fetch) {
@@ -871,18 +964,39 @@ function rewriteProxyHtml(html: string, base: URL): string {
   }
   window.open = function (u) {
     if (typeof u === "string") {
-      location.href = toProxied(u);
+      var abs = toAbs(u);
+      try {
+        window.parent.postMessage({ type: "vesper-proxy-nav", url: abs, title: "", navigate: true }, "*");
+      } catch (e) {
+        location.href = toProxied(abs);
+      }
     }
     return null;
   };
 })();
 </script>`;
 
+  let effectiveBase = base;
+  const baseMatch = html.match(/<base\b[^>]*href=["']([^"']+)["'][^>]*>/i);
+  if (baseMatch?.[1]) {
+    try {
+      effectiveBase = new URL(baseMatch[1], base);
+    } catch {
+      effectiveBase = base;
+    }
+  }
+
   let out = html
-    // Remove restrictive meta CSP tags that block inline shims or proxied assets
+    .replace(/<base\b[^>]*>/gi, "")
     .replace(/<meta\b[^>]*http-equiv=["']content-security-policy["'][^>]*>/gi, "")
-    .replace(/\b(href|src|action|poster)=["']([^"']+)["']/gi, (_m, attr, val) => {
-      const next = toProxyEndpoint(val, base);
+    .replace(/\s+(integrity|crossorigin)=["'][^"']*["']/gi, "")
+    .replace(
+      /<meta\b([^>]*http-equiv=["']refresh["'][^>]*content=["']\s*\d+\s*;\s*url=)([^"']+)(["'][^>]*)>/gi,
+      (_m, pre, targetUrl, post) =>
+        `<meta${pre}${toProxyEndpoint(targetUrl, effectiveBase, proxyOrigin)}${post}>`,
+    )
+    .replace(/\b(href|src|action|poster|data-src)=["']([^"']+)["']/gi, (_m, attr, val) => {
+      const next = toProxyEndpoint(val, effectiveBase, proxyOrigin);
       return `${attr}="${next}"`;
     })
     .replace(/\bsrcset=["']([^"']+)["']/gi, (_m, val) => {
@@ -891,7 +1005,7 @@ function rewriteProxyHtml(html: string, base: URL): string {
         .map((part) => {
           const pieces = part.trim().split(/\s+/);
           if (!pieces[0]) return part;
-          pieces[0] = toProxyEndpoint(pieces[0], base);
+          pieces[0] = toProxyEndpoint(pieces[0], effectiveBase, proxyOrigin);
           return pieces.join(" ");
         })
         .join(", ");
@@ -933,110 +1047,132 @@ export function createApp() {
     res.status(204).end();
   });
 
-  app.all("/api/proxy", async (req: Request, res: Response) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    const rawTarget = String(req.query.url || "").trim();
-    if (!rawTarget) {
-      return res.status(400).json({ error: "Missing url query parameter" });
-    }
+  app.all(
+    "/api/proxy",
+    express.raw({ type: "*/*", limit: "2mb" }),
+    async (req: Request, res: Response) => {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      const rawTarget = String(req.query.url || "").trim();
+      if (!rawTarget) {
+        return res.status(400).json({ error: "Missing url query parameter" });
+      }
 
-    const method = req.method.toUpperCase();
-    if (method !== "GET" && method !== "HEAD" && method !== "POST") {
-      return res.status(405).json({ error: "Method not allowed" });
-    }
+      const method = req.method.toUpperCase();
+      if (method !== "GET" && method !== "HEAD" && method !== "POST") {
+        return res.status(405).json({ error: "Method not allowed" });
+      }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+      const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https")
+        .split(",")[0]
+        .trim();
+      const host = String(req.headers["x-forwarded-host"] || req.get("host") || "")
+        .split(",")[0]
+        .trim();
+      const proxyOrigin = host ? `${proto}://${host}` : "";
 
-    try {
-      let currentUrl = await validateProxyUrl(rawTarget);
-      let upstream: globalThis.Response | null = null;
-      let hops = 0;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
 
-      while (hops <= 5) {
-        const headers: Record<string, string> = {
-          "user-agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-          "accept":
-            "text/html,application/xhtml+xml,application/xml;q=0.9,image/*,*/*;q=0.8",
-          "accept-language": "en-US,en;q=0.9",
-          "accept-encoding": "identity",
-        };
+      try {
+        let currentUrl = await validateProxyUrl(rawTarget);
+        let upstream: globalThis.Response | null = null;
+        let hops = 0;
 
-        upstream = await fetch(currentUrl.href, {
-          method: hops === 0 ? method : "GET",
-          headers,
-          redirect: "manual",
-          signal: controller.signal,
-        });
+        while (hops <= 5) {
+          const headers: Record<string, string> = {
+            "user-agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "accept":
+              "text/html,application/xhtml+xml,application/xml;q=0.9,image/*,*/*;q=0.8",
+            "accept-language": "en-US,en;q=0.9",
+            "accept-encoding": "identity",
+          };
+          if (hops === 0 && method === "POST" && req.headers["content-type"]) {
+            headers["content-type"] = String(req.headers["content-type"]);
+          }
 
-        if (
-          upstream.status >= 300 &&
-          upstream.status < 400 &&
-          upstream.headers.get("location")
-        ) {
-          const loc = upstream.headers.get("location")!;
-          await upstream.body?.cancel().catch(() => {});
-          currentUrl = await validateProxyUrl(new URL(loc, currentUrl).href);
-          hops++;
-          continue;
+          const hasBody =
+            hops === 0 &&
+            method === "POST" &&
+            Buffer.isBuffer(req.body) &&
+            req.body.length > 0;
+
+          upstream = await fetch(currentUrl.href, {
+            method: hops === 0 ? method : "GET",
+            headers,
+            body: hasBody ? new Uint8Array(req.body as Buffer) : undefined,
+            redirect: "manual",
+            signal: controller.signal,
+          });
+
+          if (
+            upstream.status >= 300 &&
+            upstream.status < 400 &&
+            upstream.headers.get("location")
+          ) {
+            const loc = upstream.headers.get("location")!;
+            await upstream.body?.cancel().catch(() => {});
+            currentUrl = await validateProxyUrl(new URL(loc, currentUrl).href);
+            hops++;
+            continue;
+          }
+          break;
         }
-        break;
-      }
 
-      clearTimeout(timer);
-      if (!upstream) {
-        return res.status(502).json({ error: "Upstream did not respond" });
-      }
+        clearTimeout(timer);
+        if (!upstream) {
+          return res.status(502).json({ error: "Upstream did not respond" });
+        }
 
-      const contentType =
-        upstream.headers.get("content-type") || "application/octet-stream";
-      const lowerCt = contentType.toLowerCase();
+        const contentType =
+          upstream.headers.get("content-type") || "application/octet-stream";
+        const lowerCt = contentType.toLowerCase();
 
-      res.setHeader("Cache-Control", "no-store");
-      res.setHeader("X-Vesper-Proxied-Url", currentUrl.href);
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("X-Vesper-Proxied-Url", currentUrl.href);
 
-      if (lowerCt.includes("text/html") || lowerCt.includes("application/xhtml")) {
-        const text = await upstream.text();
+        if (lowerCt.includes("text/html") || lowerCt.includes("application/xhtml")) {
+          const text = await upstream.text();
+          res.status(upstream.status);
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          return res.send(rewriteProxyHtml(text, currentUrl, proxyOrigin));
+        }
+
+        if (lowerCt.includes("text/css")) {
+          const css = await upstream.text();
+          res.status(upstream.status);
+          res.setHeader("Content-Type", "text/css; charset=utf-8");
+          return res.send(rewriteProxyCss(css, currentUrl, proxyOrigin));
+        }
+
+        const maxBytes = IS_VERCEL ? 3_500_000 : 12_000_000;
+        const contentLength = Number(upstream.headers.get("content-length") || 0);
+        if (contentLength > maxBytes) {
+          await upstream.body?.cancel().catch(() => {});
+          return res.status(413).json({ error: "Proxied resource exceeds size limit" });
+        }
+
         res.status(upstream.status);
-        res.setHeader("Content-Type", "text/html; charset=utf-8");
-        return res.send(rewriteProxyHtml(text, currentUrl));
+        res.setHeader("Content-Type", contentType);
+        if (method === "HEAD" || !upstream.body) {
+          return res.end();
+        }
+        await pipeline(
+          Readable.fromWeb(
+            upstream.body as unknown as import("node:stream/web").ReadableStream,
+          ),
+          res,
+        );
+      } catch (error) {
+        clearTimeout(timer);
+        if (!res.headersSent) {
+          const message =
+            error instanceof Error ? error.message : "Proxy request failed";
+          res.status(502).json({ error: message });
+        }
       }
-
-      if (lowerCt.includes("text/css")) {
-        const css = await upstream.text();
-        res.status(upstream.status);
-        res.setHeader("Content-Type", "text/css; charset=utf-8");
-        return res.send(rewriteProxyCss(css, currentUrl));
-      }
-
-      const maxBytes = IS_VERCEL ? 3_500_000 : 12_000_000;
-      const contentLength = Number(upstream.headers.get("content-length") || 0);
-      if (contentLength > maxBytes) {
-        await upstream.body?.cancel().catch(() => {});
-        return res.status(413).json({ error: "Proxied resource exceeds size limit" });
-      }
-
-      res.status(upstream.status);
-      res.setHeader("Content-Type", contentType);
-      if (method === "HEAD" || !upstream.body) {
-        return res.end();
-      }
-      await pipeline(
-        Readable.fromWeb(
-          upstream.body as unknown as import("node:stream/web").ReadableStream,
-        ),
-        res,
-      );
-    } catch (error) {
-      clearTimeout(timer);
-      if (!res.headersSent) {
-        const message =
-          error instanceof Error ? error.message : "Proxy request failed";
-        res.status(502).json({ error: message });
-      }
-    }
-  });
+    },
+  );
 
   app.post("/api/1v1/token", (_req: Request, res: Response) => {
     res.json({ token: null, handle: "Guest" });

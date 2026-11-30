@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { motion } from 'motion/react';
 import { getProxyServerInfo, type ProxyServerInfo } from '../lib/epoxyProxy';
 import {
   DEFAULT_BACKGROUND_SETTINGS,
@@ -104,23 +105,33 @@ export function SettingsView({
     options: { id: T; label: string }[],
     value: T,
     onSelect: (id: T) => void,
+    groupId: string,
   ) => (
     <div className="flex flex-wrap gap-1.5">
       {options.map((opt) => {
         const active = value === opt.id;
         return (
-          <button
+          <motion.button
             key={opt.id}
             type="button"
+            whileHover={{ scale: 1.02 }}
+            whileTap={{ scale: 0.96 }}
             onClick={() => onSelect(opt.id)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+            className={`relative px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
               active
-                ? 'bg-violet-400/25 border-violet-300/45 text-white'
+                ? 'border-violet-300/45 text-white'
                 : 'bg-white/[0.05] border-white/[0.1] text-[#b4b0cd] hover:text-white hover:bg-white/[0.1]'
             }`}
           >
-            {opt.label}
-          </button>
+            {active && (
+              <motion.span
+                layoutId={`settings-seg-${groupId}`}
+                transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                className="absolute inset-0 rounded-lg bg-violet-400/25 pointer-events-none"
+              />
+            )}
+            <span className="relative z-10">{opt.label}</span>
+          </motion.button>
         );
       })}
     </div>
@@ -128,7 +139,12 @@ export function SettingsView({
 
   return (
     <div className="relative z-10 mx-auto max-w-3xl px-4 sm:px-6 pt-4 pb-28">
-      <div className="rounded-2xl border border-white/[0.12] bg-[#1a1829]/76 backdrop-blur-2xl p-6 shadow-2xl space-y-7">
+      <motion.div
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+        className="rounded-2xl border border-white/[0.12] bg-[#1a1829]/76 backdrop-blur-2xl p-6 shadow-2xl space-y-7"
+      >
         <div>
           <h1 className="font-display text-2xl font-bold text-white tracking-tight">
             Settings
@@ -213,6 +229,7 @@ export function SettingsView({
             <p className="text-xs font-medium text-[#cbc7e3]">Pattern Style</p>
             {renderSegmented(STYLE_OPTIONS, backgroundSettings.style, (style) =>
               onUpdateBackground({ ...backgroundSettings, style }),
+              'style',
             )}
           </div>
 
@@ -223,25 +240,34 @@ export function SettingsView({
                 const pal = PALETTE_CONFIGS[pid];
                 const active = backgroundSettings.palette === pid;
                 return (
-                  <button
+                  <motion.button
                     key={pid}
                     type="button"
+                    whileHover={{ scale: 1.03 }}
+                    whileTap={{ scale: 0.96 }}
                     onClick={() =>
                       onUpdateBackground({ ...backgroundSettings, palette: pid })
                     }
-                    className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`relative flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                       active
-                        ? 'bg-violet-400/20 border-white/[0.3] text-white'
+                        ? 'border-white/[0.3] text-white'
                         : 'bg-white/[0.05] border-white/[0.1] text-[#b4b0cd] hover:text-white hover:bg-white/[0.1]'
                     }`}
                   >
+                    {active && (
+                      <motion.span
+                        layoutId="settings-palette-pill"
+                        transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                        className="absolute inset-0 rounded-lg bg-violet-400/20 pointer-events-none"
+                      />
+                    )}
                     <span
-                      className="w-3 h-3 rounded-full shrink-0 border border-white/25"
+                      className="relative z-10 w-3 h-3 rounded-full shrink-0 border border-white/25"
                       style={{ backgroundColor: pal.swatch }}
                       aria-hidden="true"
                     />
-                    <span>{pal.label}</span>
-                  </button>
+                    <span className="relative z-10">{pal.label}</span>
+                  </motion.button>
                 );
               })}
             </div>
@@ -252,6 +278,7 @@ export function SettingsView({
               <p className="text-xs font-medium text-[#cbc7e3]">Motion Speed</p>
               {renderSegmented(SPEED_OPTIONS, backgroundSettings.speed, (speed) =>
                 onUpdateBackground({ ...backgroundSettings, speed }),
+                'speed',
               )}
             </div>
 
@@ -259,6 +286,7 @@ export function SettingsView({
               <p className="text-xs font-medium text-[#cbc7e3]">Pattern Density</p>
               {renderSegmented(DENSITY_OPTIONS, backgroundSettings.density, (density) =>
                 onUpdateBackground({ ...backgroundSettings, density }),
+                'density',
               )}
             </div>
           </div>
@@ -271,6 +299,7 @@ export function SettingsView({
                 backgroundSettings.intensity,
                 (intensity) =>
                   onUpdateBackground({ ...backgroundSettings, intensity }),
+                'intensity',
               )}
             </div>
 
@@ -320,6 +349,7 @@ export function SettingsView({
             <p className="text-xs font-medium text-[#cbc7e3]">Transport Mode</p>
             {renderSegmented(TRANSPORT_OPTIONS, proxySettings.mode, (mode) =>
               onUpdateProxy({ ...proxySettings, mode }),
+              'transport',
             )}
           </div>
 
@@ -339,12 +369,14 @@ export function SettingsView({
                 placeholder="Default: built-in /wisp/ (or wss://example.com/wisp/)"
                 className="flex-1 h-10 px-3.5 rounded-xl bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8480a1] focus:outline-none focus:border-violet-300/50"
               />
-              <button
+              <motion.button
                 type="submit"
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.96 }}
                 className="px-4 h-10 rounded-xl text-xs font-medium bg-white/[0.14] hover:bg-white/[0.22] border border-white/[0.16] text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 {wispSaved ? 'Saved' : 'Save Wisp URL'}
-              </button>
+              </motion.button>
             </div>
           </form>
 
@@ -357,6 +389,7 @@ export function SettingsView({
               proxySettings.searchEngine,
               (searchEngine) =>
                 onUpdateProxy({ ...proxySettings, searchEngine }),
+              'engine',
             )}
           </div>
         </section>
@@ -369,15 +402,17 @@ export function SettingsView({
               Restore the default pinned quick-launch games.
             </p>
           </div>
-          <button
+          <motion.button
             type="button"
+            whileHover={{ scale: 1.03 }}
+            whileTap={{ scale: 0.96 }}
             onClick={onResetShortcuts}
             className="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.12] text-[#cbc7e3] hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             Reset Pins
-          </button>
+          </motion.button>
         </section>
-      </div>
+      </motion.div>
     </div>
   );
 }

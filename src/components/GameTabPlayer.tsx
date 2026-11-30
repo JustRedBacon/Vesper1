@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   ExternalLink,
   Gamepad2,
@@ -67,7 +68,10 @@ export function GameTabPlayer({
   };
 
   return (
-    <div
+    <motion.div
+      initial={false}
+      animate={isActive ? { opacity: 1, y: 0 } : { opacity: 0, y: 6 }}
+      transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
       className={`relative z-10 mx-auto max-w-[1320px] px-4 sm:px-6 pt-2 pb-24 flex-col h-[calc(100vh-56px)] ${
         isActive ? 'flex' : 'hidden'
       }`}
@@ -187,71 +191,83 @@ export function GameTabPlayer({
           </div>
         ) : (
           <>
-            {loading && (
-              <div
-                className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 text-center overflow-hidden"
-                style={{
-                  background:
-                    'radial-gradient(circle at 55% 35%, #221f35 0%, #171525 55%, #100f1a 100%)',
-                }}
-              >
-                {/* Atmospheric blurred backdrop derived from the game's own cover art */}
-                {!imgErr && (
-                  <img
-                    src={game.image}
-                    alt=""
-                    aria-hidden="true"
-                    referrerPolicy="no-referrer"
-                    className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-20 blur-3xl scale-110"
-                  />
-                )}
-
-                <div className="relative w-full max-w-[330px] rounded-2xl border border-white/[0.14] bg-[#191629]/85 backdrop-blur-2xl p-6 shadow-2xl flex flex-col items-center">
-                  <div className="w-28 h-28 rounded-2xl overflow-hidden bg-white/[0.08] border border-white/[0.18] mb-4 flex items-center justify-center shadow-xl">
-                    {!imgErr ? (
-                      <img
-                        src={game.image}
-                        alt={`${game.name} cover`}
-                        referrerPolicy="no-referrer"
-                        onError={() => setImgErr(true)}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <Gamepad2 className="w-10 h-10 text-violet-200" aria-hidden="true" />
-                    )}
-                  </div>
-                  <p className="font-display text-lg font-semibold text-white mb-0.5 truncate max-w-full">
-                    {game.name}
-                  </p>
-                  <p className="text-xs text-[#9e9bb8] mb-4">
-                    {game.author} <span aria-hidden="true">·</span> Loading game...
-                  </p>
-                  <div className="w-full h-1.5 rounded-full bg-white/[0.1] overflow-hidden">
-                    <div
-                      className="h-full w-1/2 rounded-full bg-violet-200/80"
-                      style={{
-                        animation: 'vesper-frame-bar 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite',
-                      }}
+            <AnimatePresence>
+              {loading && (
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.25 }}
+                  className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 text-center overflow-hidden"
+                  style={{
+                    background:
+                      'radial-gradient(circle at 55% 35%, #221f35 0%, #171525 55%, #100f1a 100%)',
+                  }}
+                >
+                  {/* Atmospheric blurred backdrop derived from the game's own cover art */}
+                  {!imgErr && (
+                    <img
+                      src={game.image}
+                      alt=""
+                      aria-hidden="true"
+                      referrerPolicy="no-referrer"
+                      className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-20 blur-3xl scale-110"
                     />
-                  </div>
-                  {showBypass && (
-                    <button
-                      type="button"
-                      onClick={() => setLoading(false)}
-                      className="mt-4 px-4 py-1.5 rounded-full text-xs font-medium text-[#cbc7e3] hover:text-white bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.12] cursor-pointer"
-                    >
-                      Show Game
-                    </button>
                   )}
-                </div>
-                <style>{`
-                  @keyframes vesper-frame-bar {
-                    0% { transform: translateX(-100%); }
-                    100% { transform: translateX(220%); }
-                  }
-                `}</style>
-              </div>
-            )}
+
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.94, y: 8 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.96 }}
+                    transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+                    className="relative w-full max-w-[330px] rounded-2xl border border-white/[0.14] bg-[#191629]/85 backdrop-blur-2xl p-6 shadow-2xl flex flex-col items-center"
+                  >
+                    <div className="w-28 h-28 rounded-2xl overflow-hidden bg-white/[0.08] border border-white/[0.18] mb-4 flex items-center justify-center shadow-xl">
+                      {!imgErr ? (
+                        <img
+                          src={game.image}
+                          alt={`${game.name} cover`}
+                          referrerPolicy="no-referrer"
+                          onError={() => setImgErr(true)}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Gamepad2 className="w-10 h-10 text-violet-200" aria-hidden="true" />
+                      )}
+                    </div>
+                    <p className="font-display text-lg font-semibold text-white mb-0.5 truncate max-w-full">
+                      {game.name}
+                    </p>
+                    <p className="text-xs text-[#9e9bb8] mb-4">
+                      {game.author} <span aria-hidden="true">·</span> Loading game...
+                    </p>
+                    <div className="w-full h-1.5 rounded-full bg-white/[0.1] overflow-hidden">
+                      <div
+                        className="h-full w-1/2 rounded-full bg-violet-200/80"
+                        style={{
+                          animation: 'vesper-frame-bar 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite',
+                        }}
+                      />
+                    </div>
+                    {showBypass && (
+                      <button
+                        type="button"
+                        onClick={() => setLoading(false)}
+                        className="mt-4 px-4 py-1.5 rounded-full text-xs font-medium text-[#cbc7e3] hover:text-white bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.12] cursor-pointer"
+                      >
+                        Show Game
+                      </button>
+                    )}
+                  </motion.div>
+                  <style>{`
+                    @keyframes vesper-frame-bar {
+                      0% { transform: translateX(-100%); }
+                      100% { transform: translateX(220%); }
+                    }
+                  `}</style>
+                </motion.div>
+              )}
+            </AnimatePresence>
             <iframe
               key={`${game.slug}-${reloadNonce}`}
               ref={iframeRef}
@@ -268,6 +284,6 @@ export function GameTabPlayer({
           </>
         )}
       </div>
-    </div>
+    </motion.div>
   );
 }

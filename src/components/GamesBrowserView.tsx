@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import { Gamepad2, Search, Star, X } from 'lucide-react';
 import type { GameCategory, GameItem } from '../types/game';
 
@@ -248,12 +249,20 @@ export function GamesBrowserView({
       {!loading && !error && visibleGames.length > 0 && (
         <>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-            {visibleGames.map((game) => {
+            {visibleGames.map((game, idx) => {
               const isFav = favoriteSet.has(game.slug);
               return (
-                <article
+                <motion.article
                   key={game.slug}
-                  className="group relative flex flex-col rounded-2xl border border-white/[0.09] bg-[#1b192b]/75 hover:bg-[#232037]/85 hover:border-violet-300/35 backdrop-blur-xl overflow-hidden transition-all duration-200 hover:-translate-y-0.5"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{
+                    duration: 0.22,
+                    delay: Math.min(idx % BATCH_SIZE, 18) * 0.018,
+                    ease: [0.16, 1, 0.3, 1],
+                  }}
+                  whileHover={{ y: -3 }}
+                  className="group relative flex flex-col rounded-2xl border border-white/[0.09] bg-[#1b192b]/75 hover:bg-[#232037]/85 hover:border-violet-300/35 backdrop-blur-xl overflow-hidden transition-colors duration-200"
                 >
                   <button
                     type="button"
@@ -292,7 +301,8 @@ export function GamesBrowserView({
                     </div>
                   </button>
 
-                  <button
+                  <motion.button
+                    whileTap={{ scale: 0.85 }}
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
@@ -314,8 +324,8 @@ export function GamesBrowserView({
                       className={`w-4 h-4 ${isFav ? 'fill-amber-300 text-amber-300' : ''}`}
                       aria-hidden="true"
                     />
-                  </button>
-                </article>
+                  </motion.button>
+                </motion.article>
               );
             })}
           </div>

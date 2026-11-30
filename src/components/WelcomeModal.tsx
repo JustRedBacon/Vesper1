@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { motion } from 'motion/react';
 
 interface WelcomeModalProps {
   onComplete: (name: string) => void;
@@ -19,13 +20,21 @@ export function WelcomeModal({ onComplete, onSkip }: WelcomeModalProps) {
   };
 
   return (
-    <div
+    <motion.div
       role="dialog"
       aria-modal="true"
       aria-labelledby="welcome-heading"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.22 }}
       className="fixed inset-0 z-40 flex items-center justify-center px-4 bg-[#0d0c16]/45 backdrop-blur-sm"
     >
-      <form
+      <motion.form
+        initial={{ opacity: 0, scale: 0.94, y: 12 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.95, y: 8 }}
+        transition={{ duration: 0.26, ease: [0.16, 1, 0.3, 1] }}
         onSubmit={handleSubmit}
         className="w-full max-w-[400px] rounded-2xl border border-white/[0.12] bg-[#1e1b2e]/88 backdrop-blur-2xl p-6 shadow-2xl"
       >
@@ -58,14 +67,15 @@ export function WelcomeModal({ onComplete, onSkip }: WelcomeModalProps) {
           >
             Skip
           </button>
-          <button
+          <motion.button
+            whileTap={{ scale: 0.96 }}
             type="submit"
             className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-white/[0.12] hover:bg-white/[0.2] border border-white/[0.1] transition-colors cursor-pointer"
           >
             Continue
-          </button>
+          </motion.button>
         </div>
-      </form>
-    </div>
+      </motion.form>
+    </motion.div>
   );
 }

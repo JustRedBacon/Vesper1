@@ -54,8 +54,17 @@ export function GameTabPlayer({
   useEffect(() => {
     if (isActive && !loading) {
       iframeRef.current?.focus();
+    } else if (!isActive && !loading && !game.isExternal) {
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'vesper-flush-save' },
+          window.location.origin,
+        );
+      } catch {
+        // Ignore cross-frame timing
+      }
     }
-  }, [isActive, loading]);
+  }, [isActive, loading, game.isExternal]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -97,7 +106,21 @@ export function GameTabPlayer({
     setShowBypass(false);
     window.setTimeout(() => {
       setReloadNonce((n) => n + 1);
-    }, 120);
+    }, 150);
+  };
+
+  const handleClose = () => {
+    if (!game.isExternal) {
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'vesper-flush-save' },
+          window.location.origin,
+        );
+      } catch {
+        // Ignore
+      }
+    }
+    window.setTimeout(onCloseTab, 80);
   };
 
   return (
@@ -110,7 +133,7 @@ export function GameTabPlayer({
       }`}
     >
       {/* Compact Game Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2 mb-2.5 rounded-2xl border border-white/[0.11] bg-[#181626]/84 backdrop-blur-2xl shadow-lg">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2 mb-2.5 rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.84)] backdrop-blur-2xl shadow-lg">
         <div className="flex items-center gap-3 min-w-0">
           {!imgErr ? (
             <img
@@ -122,7 +145,7 @@ export function GameTabPlayer({
             />
           ) : (
             <div className="w-8 h-8 rounded-lg bg-white/[0.08] flex items-center justify-center shrink-0">
-              <Gamepad2 className="w-4 h-4 text-violet-200" aria-hidden="true" />
+              <Gamepad2 className="w-4 h-4 text-[var(--vesper-accent)]" aria-hidden="true" />
             </div>
           )}
           <div className="min-w-0">
@@ -179,7 +202,7 @@ export function GameTabPlayer({
             aria-pressed={isPinned}
             className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               isPinned
-                ? 'bg-violet-400/20 border-violet-300/35 text-violet-100'
+                ? 'bg-[rgb(var(--vesper-glow-rgb)/0.22)] border-[rgb(var(--vesper-glow-rgb)/0.4)] text-white'
                 : 'bg-white/[0.05] border-white/[0.1] text-[#cbc7e3] hover:text-white hover:bg-white/[0.1]'
             }`}
           >
@@ -211,7 +234,7 @@ export function GameTabPlayer({
 
           <button
             type="button"
-            onClick={onCloseTab}
+            onClick={handleClose}
             aria-label="Close game tab"
             className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-white/[0.05] border border-white/[0.1] text-[#cbc7e3] hover:text-white hover:bg-white/[0.12] transition-colors cursor-pointer"
           >
@@ -223,7 +246,7 @@ export function GameTabPlayer({
       {/* Play Viewport */}
       <div className="relative flex-1 min-h-[380px] rounded-2xl overflow-hidden border border-white/[0.12] bg-black shadow-2xl">
         {game.isExternal ? (
-          <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center bg-[#151322]">
+          <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center bg-[var(--vesper-bg-mid)]">
             <h2 className="font-display text-2xl font-bold text-white mb-2">
               {game.name}
             </h2>
@@ -254,7 +277,7 @@ export function GameTabPlayer({
                   className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 text-center overflow-hidden"
                   style={{
                     background:
-                      'radial-gradient(circle at 55% 35%, #231f38 0%, #171525 55%, #0f0e18 100%)',
+                      'radial-gradient(circle at 55% 35%, var(--vesper-bg-top) 0%, var(--vesper-bg-mid) 55%, var(--vesper-bg-deep) 100%)',
                   }}
                 >
                   {!imgErr && (
@@ -272,7 +295,7 @@ export function GameTabPlayer({
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.96 }}
                     transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-                    className="relative w-full max-w-[340px] rounded-2xl border border-white/[0.14] bg-[#191629]/88 backdrop-blur-2xl p-6 shadow-2xl flex flex-col items-center"
+                    className="relative w-full max-w-[340px] rounded-2xl border border-white/[0.14] bg-[rgb(var(--vesper-surface-rgb)/0.9)] backdrop-blur-2xl p-6 shadow-2xl flex flex-col items-center"
                   >
                     <div className="w-28 h-28 rounded-2xl overflow-hidden bg-white/[0.08] border border-white/[0.18] mb-4 flex items-center justify-center shadow-xl">
                       {!imgErr ? (
@@ -284,7 +307,7 @@ export function GameTabPlayer({
                           className="w-full h-full object-cover"
                         />
                       ) : (
-                        <Gamepad2 className="w-10 h-10 text-violet-200" aria-hidden="true" />
+                        <Gamepad2 className="w-10 h-10 text-[var(--vesper-accent)]" aria-hidden="true" />
                       )}
                     </div>
                     <p className="font-display text-lg font-semibold text-white mb-0.5 truncate max-w-full">
@@ -295,7 +318,11 @@ export function GameTabPlayer({
                     </p>
                     <div className="w-full h-1.5 rounded-full bg-white/[0.1] overflow-hidden">
                       <motion.div
-                        className="h-full w-1/2 rounded-full bg-gradient-to-r from-violet-300/60 via-violet-100 to-violet-300/60"
+                        className="h-full w-1/2 rounded-full"
+                        style={{
+                          background:
+                            'linear-gradient(90deg, transparent, var(--vesper-accent), rgba(255,255,255,0.9), var(--vesper-accent), transparent)',
+                        }}
                         animate={{ x: ['-110%', '220%'] }}
                         transition={{ duration: 1.1, repeat: Infinity, ease: [0.4, 0, 0.2, 1] }}
                       />

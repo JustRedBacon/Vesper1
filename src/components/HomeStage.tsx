@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowRight, Gamepad2, Globe, Play, Plus, Search, X, Youtube } from 'lucide-react';
 import { looksLikeUrl } from '../lib/epoxyProxy';
+import { searchGames } from '../lib/gameSearch';
 import { extractYouTubeVideoId } from '../types/youtube';
 import type { GameItem } from '../types/game';
 
@@ -100,25 +101,15 @@ export function HomeStage({
   }, [gamesBySlug, recentSlugs]);
 
   const quickResults = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return [];
-    return games
-      .filter(
-        (g) =>
-          g.name.toLowerCase().includes(q) ||
-          g.author.toLowerCase().includes(q) ||
-          g.category.toLowerCase().includes(q),
-      )
-      .slice(0, 6);
+    if (!query.trim()) return [];
+    return searchGames(games, query).slice(0, 6);
   }, [games, query]);
 
   const pickerResults = useMemo(() => {
-    const q = pickerQuery.trim().toLowerCase();
     const pinnedSet = new Set(pinnedSlugs);
-    return games
-      .filter((g) => !pinnedSet.has(g.slug))
-      .filter((g) => !q || g.name.toLowerCase().includes(q) || g.category.toLowerCase().includes(q))
-      .slice(0, 24);
+    const unpinned = games.filter((g) => !pinnedSet.has(g.slug));
+    if (!pickerQuery.trim()) return unpinned.slice(0, 24);
+    return searchGames(unpinned, pickerQuery).slice(0, 24);
   }, [games, pinnedSlugs, pickerQuery]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -182,7 +173,7 @@ export function HomeStage({
         >
           <form onSubmit={handleSearchSubmit} className="relative group">
             <Search
-              className="w-4 h-4 text-[#9e9bb8] group-focus-within:text-violet-200 transition-colors absolute left-5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-[#9e9bb8] group-focus-within:text-[var(--vesper-accent)] transition-colors absolute left-5 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
             />
             <input
@@ -194,7 +185,7 @@ export function HomeStage({
               onBlur={() => window.setTimeout(() => setSearchFocused(false), 160)}
               placeholder={`Search ${games.length || 500}+ games or enter any URL`}
               aria-label="Search games or enter URL"
-              className="w-full h-13 pl-12 pr-20 rounded-full bg-[#1a1829]/72 border border-white/[0.14] backdrop-blur-2xl text-sm text-white placeholder:text-[#9c98b6] focus:outline-none focus:border-violet-300/50 focus:bg-[#211e33]/85 focus:ring-4 focus:ring-violet-400/10 transition-all shadow-2xl"
+              className="w-full h-13 pl-12 pr-20 rounded-full bg-[rgb(var(--vesper-surface-rgb)/0.74)] border border-white/[0.14] backdrop-blur-2xl text-sm text-white placeholder:text-[#9c98b6] focus:outline-none focus:border-white/35 focus:bg-[rgb(var(--vesper-surface-rgb)/0.9)] focus:ring-4 focus:ring-white/10 transition-all shadow-2xl"
             />
             {!query && !searchFocused && (
               <span
@@ -233,7 +224,7 @@ export function HomeStage({
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -6, scale: 0.98 }}
                 transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                className="absolute left-0 right-0 top-15 z-30 rounded-2xl border border-white/[0.13] bg-[#181626]/95 backdrop-blur-2xl shadow-2xl overflow-hidden text-left"
+                className="absolute left-0 right-0 top-15 z-30 rounded-2xl border border-white/[0.13] bg-[rgb(var(--vesper-surface-rgb)/0.95)] backdrop-blur-2xl shadow-2xl overflow-hidden text-left"
               >
                 <div className="p-1.5 space-y-0.5">
                   {extractYouTubeVideoId(query.trim()) && (
@@ -268,16 +259,16 @@ export function HomeStage({
                         onOpenProxy(query.trim());
                         setQuery('');
                       }}
-                      className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-violet-400/15 hover:bg-violet-400/25 transition-colors cursor-pointer"
+                      className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-[rgb(var(--vesper-glow-rgb)/0.14)] hover:bg-[rgb(var(--vesper-glow-rgb)/0.24)] transition-colors cursor-pointer"
                     >
-                      <div className="w-9 h-9 rounded-lg bg-violet-400/20 flex items-center justify-center shrink-0">
-                        <Globe className="w-4 h-4 text-violet-200" aria-hidden="true" />
+                      <div className="w-9 h-9 rounded-lg bg-[rgb(var(--vesper-glow-rgb)/0.2)] flex items-center justify-center shrink-0">
+                        <Globe className="w-4 h-4 text-[var(--vesper-accent)]" aria-hidden="true" />
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-medium text-white truncate">
                           Open {query.trim()}
                         </p>
-                        <p className="text-xs text-violet-200/80 truncate">
+                        <p className="text-xs text-[#cbc7e3] truncate">
                           Browse via Vesper Proxy
                         </p>
                       </div>
@@ -319,7 +310,7 @@ export function HomeStage({
                         e.preventDefault();
                         onSearchInCatalog(query.trim());
                       }}
-                      className="w-full px-3 py-2 text-xs font-medium text-violet-300 hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
+                      className="w-full px-3 py-2 text-xs font-medium text-[var(--vesper-accent)] hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
                     >
                       See all game results for &ldquo;{query.trim()}&rdquo;
                     </button>
@@ -348,7 +339,7 @@ export function HomeStage({
                         }}
                         className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#cbc7e3] hover:text-white hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
                       >
-                        <Globe className="w-3.5 h-3.5 text-violet-300" aria-hidden="true" />
+                        <Globe className="w-3.5 h-3.5 text-[var(--vesper-accent)]" aria-hidden="true" />
                         <span>Search the web for &ldquo;{query.trim()}&rdquo; via Proxy</span>
                       </button>
                     </>
@@ -375,7 +366,7 @@ export function HomeStage({
                 transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                 type="button"
                 onClick={() => onLaunchGame(game)}
-                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#1e1b30]/80 border border-white/[0.14] hover:border-violet-200/40 backdrop-blur-xl p-1 flex items-center justify-center overflow-hidden transition-colors cursor-pointer shadow-xl"
+                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[rgb(var(--vesper-surface-rgb)/0.82)] border border-white/[0.14] hover:border-white/35 backdrop-blur-xl p-1 flex items-center justify-center overflow-hidden transition-colors cursor-pointer shadow-xl"
                 aria-label={`Launch ${game.name}`}
               >
                 {!failedImages[game.slug] ? (
@@ -389,7 +380,7 @@ export function HomeStage({
                     className="w-full h-full rounded-[12px] object-cover"
                   />
                 ) : (
-                  <Gamepad2 className="w-6 h-6 text-violet-200" aria-hidden="true" />
+                  <Gamepad2 className="w-6 h-6 text-[var(--vesper-accent)]" aria-hidden="true" />
                 )}
               </motion.button>
 
@@ -398,7 +389,7 @@ export function HomeStage({
                 onClick={() => onRemovePin(game.slug)}
                 aria-label={`Unpin ${game.name}`}
                 title="Unpin shortcut"
-                className="opacity-0 group-hover:opacity-100 focus:opacity-100 absolute -top-1.5 right-0.5 w-5 h-5 rounded-full bg-[#242038] border border-white/20 text-[#cbc7e3] hover:text-white flex items-center justify-center transition-opacity cursor-pointer shadow-md"
+                className="opacity-0 group-hover:opacity-100 focus:opacity-100 absolute -top-1.5 right-0.5 w-5 h-5 rounded-full bg-[rgb(var(--vesper-surface-rgb)/0.95)] border border-white/20 text-[#cbc7e3] hover:text-white flex items-center justify-center transition-opacity cursor-pointer shadow-md"
               >
                 <X className="w-3 h-3" aria-hidden="true" />
               </button>
@@ -453,7 +444,7 @@ export function HomeStage({
                   whileTap={{ scale: 0.97 }}
                   type="button"
                   onClick={() => onLaunchGame(game)}
-                  className="group flex items-center gap-2.5 p-2 rounded-xl bg-[#1a1829]/70 hover:bg-[#232037]/85 border border-white/[0.1] hover:border-violet-300/35 backdrop-blur-xl text-left transition-colors cursor-pointer"
+                  className="group flex items-center gap-2.5 p-2 rounded-xl bg-[rgb(var(--vesper-surface-rgb)/0.72)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.9)] border border-white/[0.1] hover:border-white/25 backdrop-blur-xl text-left transition-colors cursor-pointer"
                 >
                   <img
                     src={game.image}
@@ -494,7 +485,7 @@ export function HomeStage({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
               transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-              className="w-full max-w-lg rounded-2xl border border-white/[0.14] bg-[#1a1829]/95 backdrop-blur-2xl p-5 shadow-2xl"
+              className="w-full max-w-lg rounded-2xl border border-white/[0.14] bg-[rgb(var(--vesper-surface-rgb)/0.96)] backdrop-blur-2xl p-5 shadow-2xl"
             >
               <div className="flex items-center justify-between mb-4">
                 <h2 className="font-display text-base font-semibold text-white">

@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { Gamepad2, Play, Search, Star, X } from 'lucide-react';
+import { searchGames } from '../lib/gameSearch';
 import type { GameCategory, GameItem } from '../types/game';
 
 export type CatalogMode = 'games' | 'favorites' | 'recent';
@@ -41,21 +42,23 @@ export function GamesBrowserView({
   const [visibleCount, setVisibleCount] = useState(BATCH_SIZE);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
+  useEffect(() => {
+    setSearchQuery(initialQuery);
+    setVisibleCount(BATCH_SIZE);
+  }, [initialQuery]);
+
   const filteredGames = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
     let list = games.filter((g) => {
       if (mode === 'favorites' && !favoriteSet.has(g.slug)) return false;
       if (mode === 'recent' && !recentOrderMap.has(g.slug)) return false;
       if (activeCategory !== 'All' && g.category !== activeCategory) return false;
-      if (q) {
-        return (
-          g.name.toLowerCase().includes(q) ||
-          g.author.toLowerCase().includes(q) ||
-          g.category.toLowerCase().includes(q)
-        );
-      }
       return true;
     });
+
+    if (q) {
+      return searchGames(list, q);
+    }
 
     if (mode === 'recent') {
       list = [...list].sort(
@@ -106,7 +109,7 @@ export function GamesBrowserView({
   return (
     <div className="relative z-10 mx-auto max-w-[1320px] px-4 sm:px-6 pt-3 pb-28">
       {/* Header & Filter Controls */}
-      <div className="rounded-2xl border border-white/[0.11] bg-[#181626]/78 backdrop-blur-2xl p-4 sm:p-5 mb-6 shadow-xl">
+      <div className="rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.8)] backdrop-blur-2xl p-4 sm:p-5 mb-6 shadow-xl">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-4">
           <div>
             <h1 className="font-display text-2xl sm:text-[26px] font-bold text-white tracking-tight">
@@ -134,7 +137,7 @@ export function GamesBrowserView({
                 }}
                 placeholder="Search games or creators..."
                 aria-label="Filter games"
-                className="w-full h-10 pl-10 pr-9 rounded-full bg-white/[0.06] border border-white/[0.12] text-sm text-white placeholder:text-[#9c98b6] focus:outline-none focus:border-violet-300/50 focus:bg-white/[0.09] transition-colors"
+                className="w-full h-10 pl-10 pr-9 rounded-full bg-white/[0.06] border border-white/[0.12] text-sm text-white placeholder:text-[#9c98b6] focus:outline-none focus:border-[rgb(var(--vesper-glow-rgb)/0.55)] focus:bg-white/[0.09] transition-colors"
               />
               {searchQuery && (
                 <button
@@ -216,7 +219,7 @@ export function GamesBrowserView({
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-          className="relative rounded-2xl border border-white/[0.12] bg-[#1a1829]/85 overflow-hidden mb-6 shadow-2xl"
+          className="relative rounded-2xl border border-white/[0.12] bg-[rgb(var(--vesper-surface-rgb)/0.86)] overflow-hidden mb-6 shadow-2xl"
         >
           {!failedImages[spotlightGame.game.slug] && (
             <img
@@ -229,7 +232,11 @@ export function GamesBrowserView({
           )}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#13111e]/95 via-[#171525]/82 to-[#171525]/55"
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(90deg, rgb(var(--vesper-surface-rgb) / 0.95) 0%, rgb(var(--vesper-surface-rgb) / 0.82) 52%, rgb(var(--vesper-surface-rgb) / 0.55) 100%)',
+            }}
           />
 
           <div className="relative flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5 p-5 sm:p-6">
@@ -250,13 +257,13 @@ export function GamesBrowserView({
                   />
                 ) : (
                   <div className="w-full h-full flex items-center justify-center">
-                    <Gamepad2 className="w-8 h-8 text-violet-200" aria-hidden="true" />
+                    <Gamepad2 className="w-8 h-8 text-[var(--vesper-accent)]" aria-hidden="true" />
                   </div>
                 )}
               </div>
 
               <div className="min-w-0">
-                <p className="text-xs font-medium text-violet-200/90 mb-1">
+                <p className="text-xs font-medium text-[var(--vesper-accent)] mb-1">
                   {spotlightGame.isResume ? 'Continue Last Session' : 'Featured Pick'}
                   <span aria-hidden="true"> · </span>
                   {spotlightGame.game.category}
@@ -332,7 +339,7 @@ export function GamesBrowserView({
 
       {/* Error State */}
       {!loading && error && (
-        <div className="rounded-2xl border border-rose-400/30 bg-[#251828]/80 backdrop-blur-xl p-8 text-center">
+        <div className="rounded-2xl border border-rose-400/30 bg-[rgb(var(--vesper-surface-rgb)/0.85)] backdrop-blur-xl p-8 text-center">
           <h2 className="font-display text-lg font-semibold text-white mb-1">
             Unable to load game catalog
           </h2>
@@ -349,7 +356,7 @@ export function GamesBrowserView({
 
       {/* Empty State */}
       {!loading && !error && filteredGames.length === 0 && (
-        <div className="rounded-2xl border border-white/[0.1] bg-[#1a1829]/75 backdrop-blur-xl p-10 text-center">
+        <div className="rounded-2xl border border-white/[0.1] bg-[rgb(var(--vesper-surface-rgb)/0.78)] backdrop-blur-xl p-10 text-center">
           <h2 className="font-display text-lg font-semibold text-white mb-1">
             {mode === 'favorites'
               ? 'No favorite games yet'
@@ -397,7 +404,7 @@ export function GamesBrowserView({
                     ease: [0.16, 1, 0.3, 1],
                   }}
                   whileHover={{ y: -4 }}
-                  className="group relative flex flex-col rounded-2xl border border-white/[0.09] bg-[#1a1828]/80 hover:bg-[#232037]/90 hover:border-violet-300/40 backdrop-blur-xl overflow-hidden transition-colors duration-200 shadow-lg"
+                  className="group relative flex flex-col rounded-2xl border border-white/[0.09] bg-[rgb(var(--vesper-surface-rgb)/0.8)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.95)] hover:border-white/[0.24] backdrop-blur-xl overflow-hidden transition-colors duration-200 shadow-lg"
                 >
                   <button
                     type="button"

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { HalftoneWaveCanvas } from './components/HalftoneWaveCanvas';
+import { CharacterThemeLayer } from './components/CharacterThemeLayer';
 import { LoadingScreen } from './components/LoadingScreen';
 import { TopTabBar, type WorkspaceTab } from './components/TopTabBar';
 import { BottomDock, type DockSection } from './components/BottomDock';
@@ -15,6 +16,7 @@ import { resolveInputToUrl } from './lib/epoxyProxy';
 import { requestPersistentGameStorage } from './lib/gameSaves';
 import type { GameCategory, GameItem, GamesApiResponse } from './types/game';
 import {
+  applyThemePalette,
   DEFAULT_BACKGROUND_SETTINGS,
   DEFAULT_PROXY_SETTINGS,
   type BackgroundSettings,
@@ -127,6 +129,11 @@ export default function App() {
     }
     return DEFAULT_PROXY_SETTINGS;
   });
+
+  // Sync theme CSS variables immediately with active palette
+  useEffect(() => {
+    applyThemePalette(backgroundSettings.palette);
+  }, [backgroundSettings.palette]);
 
   // Ensure refreshes always start cleanly with zero stale clumped tabs & durable game storage
   useEffect(() => {
@@ -440,15 +447,20 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="relative min-h-screen w-full overflow-x-hidden bg-[#12111d] text-[#eceaf8]">
+      <div className="relative min-h-screen w-full overflow-x-hidden bg-[var(--vesper-bg-deep)] text-[#eceaf8]">
         <HalftoneWaveCanvas
           settings={backgroundSettings}
+          subtle={activeTab?.kind !== 'home' && activeTab?.kind !== 'settings'}
+        />
+        <CharacterThemeLayer
+          palette={backgroundSettings.palette}
           subtle={activeTab?.kind !== 'home' && activeTab?.kind !== 'settings'}
         />
 
         {/* Clean Vesper Loading Screen */}
         <LoadingScreen
           visible={showLoadingScreen}
+          palette={backgroundSettings.palette}
           statusText={loading ? 'Loading game library...' : 'Starting Vesper...'}
         />
 

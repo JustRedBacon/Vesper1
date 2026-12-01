@@ -705,7 +705,7 @@ html:has(.loader-ui:not([hidden])) body {
 `;
 
 const CLEAN_SAVE_SHIM = `
-// Vesper Save Persistence Shim: keeps IndexedDB/idbfs & localStorage saves flushed across refreshes
+// Vesper Save Persistence Shim: captures Unity/Emscripten FS & game writers and keeps saves flushed across refreshes
 (function () {
   if (window.__vesperSaveShimInstalled) return;
   window.__vesperSaveShimInstalled = true;
@@ -715,6 +715,46 @@ const CLEAN_SAVE_SHIM = `
       navigator.storage.persist().catch(function () {});
     }
   } catch (_) {}
+
+  var capturedUnityInstances = [];
+  function trackUnityInstance(inst) {
+    if (inst && typeof inst === "object" && capturedUnityInstances.indexOf(inst) === -1) {
+      capturedUnityInstances.push(inst);
+    }
+    return inst;
+  }
+
+  function wrapUnityFactory(fn) {
+    if (typeof fn !== "function" || fn.__vesperWrapped) return fn;
+    var wrapped = function () {
+      var res = fn.apply(this, arguments);
+      if (res && typeof res.then === "function") {
+        res.then(trackUnityInstance, function () {});
+      } else {
+        trackUnityInstance(res);
+      }
+      return res;
+    };
+    wrapped.__vesperWrapped = true;
+    return wrapped;
+  }
+
+  function installUnityHook() {
+    try {
+      if (typeof window.createUnityInstance === "function" && !window.createUnityInstance.__vesperWrapped) {
+        window.createUnityInstance = wrapUnityFactory(window.createUnityInstance);
+      }
+    } catch (_) {}
+  }
+
+  installUnityHook();
+  document.addEventListener("load", function (ev) {
+    if (ev.target && ev.target.tagName === "SCRIPT") {
+      installUnityHook();
+    }
+  }, true);
+  window.addEventListener("DOMContentLoaded", installUnityHook);
+  window.addEventListener("load", installUnityHook);
 
   var syncing = false;
   function flushAllSaves(source) {
@@ -736,12 +776,34 @@ const CLEAN_SAVE_SHIM = `
     };
 
     try {
-      var fsCandidates = [];
-      if (window.FS && typeof window.FS.syncfs === "function") fsCandidates.push(window.FS);
-      if (window.Module && window.Module.FS && typeof window.Module.FS.syncfs === "function") fsCandidates.push(window.Module.FS);
-      if (window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.FS && typeof window.unityInstance.Module.FS.syncfs === "function") {
-        fsCandidates.push(window.unityInstance.Module.FS);
+      if (window.Game && typeof window.Game.WriteSave === "function") {
+        window.Game.WriteSave();
       }
+    } catch (_) {}
+
+    try {
+      if (window.__gmsSaveAgent && typeof window.__gmsSaveAgent.flush === "function") {
+        window.__gmsSaveAgent.flush();
+      }
+    } catch (_) {}
+
+    try {
+      var fsCandidates = [];
+      var pushFs = function (fs) {
+        if (fs && typeof fs.syncfs === "function" && fsCandidates.indexOf(fs) === -1) {
+          fsCandidates.push(fs);
+        }
+      };
+      pushFs(window.FS);
+      pushFs(window.Module && window.Module.FS);
+      pushFs(window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.FS);
+      pushFs(window.unityGame && window.unityGame.Module && window.unityGame.Module.FS);
+      pushFs(window.gameInstance && window.gameInstance.Module && window.gameInstance.Module.FS);
+      for (var k = 0; k < capturedUnityInstances.length; k++) {
+        var u = capturedUnityInstances[k];
+        pushFs(u && u.Module && u.Module.FS);
+      }
+
       if (fsCandidates.length > 0) {
         var pending = fsCandidates.length;
         for (var i = 0; i < fsCandidates.length; i++) {
@@ -755,7 +817,7 @@ const CLEAN_SAVE_SHIM = `
             if (pending <= 0) done();
           }
         }
-        setTimeout(done, 400);
+        setTimeout(done, 450);
         return;
       }
     } catch (_) {}
@@ -774,7 +836,7 @@ const CLEAN_SAVE_SHIM = `
   });
   window.setInterval(function () {
     flushAllSaves("interval");
-  }, 10000);
+  }, 5000);
 
   window.addEventListener("message", function (event) {
     if (event.origin !== window.location.origin) return;
@@ -2102,8 +2164,7 @@ export function createApp() {
         filtered = filtered.filter(
           (g) =>
             g.name.toLowerCase().includes(q) ||
-            g.author.toLowerCase().includes(q) ||
-            g.category.toLowerCase().includes(q),
+            g.slug.replace(/-/g, " ").toLowerCase().includes(q),
         );
       }
 

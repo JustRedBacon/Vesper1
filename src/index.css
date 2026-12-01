@@ -5,16 +5,34 @@
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
 }
 
+:root {
+  --vesper-bg-top: #221f35;
+  --vesper-bg-mid: #171525;
+  --vesper-bg-deep: #100f1a;
+  --vesper-surface-rgb: 24 22 38;
+  --vesper-dot-rgb: 214 206 245;
+  --vesper-glow-rgb: 167 139 250;
+  --vesper-accent: #a78bfa;
+}
+
 @layer base {
-  html {
+  html, body {
     font-family: var(--font-sans);
-    background-color: #12111d;
+    background-color: var(--vesper-bg-deep);
     color: #eceaf8;
     scroll-behavior: smooth;
   }
 
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
   }
 
   /* Subtle dark scrollbar */

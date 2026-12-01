@@ -83,7 +83,7 @@ export function BottomDock({
           className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full border backdrop-blur-2xl flex items-center justify-center transition-colors cursor-pointer shrink-0 shadow-2xl ${
             activeSection === 'home'
               ? 'bg-white/[0.15] border-white/[0.26] text-white'
-              : 'bg-[#171525]/86 border-white/[0.12] text-[#c7c3df] hover:bg-white/[0.12] hover:text-white'
+              : 'bg-[rgb(var(--vesper-surface-rgb)/0.86)] border-white/[0.12] text-[#c7c3df] hover:bg-white/[0.12] hover:text-white'
           }`}
         >
           <Home className="w-4 h-4" aria-hidden="true" />
@@ -92,7 +92,7 @@ export function BottomDock({
         {/* Main floating frosted-glass dock */}
         <nav
           aria-label="Workspace dock"
-          className="flex items-center gap-0.5 sm:gap-1.5 px-2 sm:px-3.5 h-11 sm:h-12 rounded-full bg-[#171525]/86 border border-white/[0.12] backdrop-blur-2xl shadow-2xl overflow-x-auto no-scrollbar"
+          className="flex items-center gap-0.5 sm:gap-1.5 px-2 sm:px-3.5 h-11 sm:h-12 rounded-full bg-[rgb(var(--vesper-surface-rgb)/0.86)] border border-white/[0.12] backdrop-blur-2xl shadow-2xl overflow-x-auto no-scrollbar"
         >
           {navItems.map((item) => {
             const active = activeSection === item.id;

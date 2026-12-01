@@ -28,7 +28,7 @@ export function WelcomeModal({ onComplete, onSkip }: WelcomeModalProps) {
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.22 }}
-      className="fixed inset-0 z-40 flex items-center justify-center px-4 bg-[#0d0c16]/45 backdrop-blur-sm"
+      className="fixed inset-0 z-40 flex items-center justify-center px-4 bg-[var(--vesper-bg-deep)]/65 backdrop-blur-sm"
     >
       <motion.form
         initial={{ opacity: 0, scale: 0.94, y: 12 }}
@@ -36,7 +36,7 @@ export function WelcomeModal({ onComplete, onSkip }: WelcomeModalProps) {
         exit={{ opacity: 0, scale: 0.95, y: 8 }}
         transition={{ duration: 0.26, ease: [0.16, 1, 0.3, 1] }}
         onSubmit={handleSubmit}
-        className="w-full max-w-[400px] rounded-2xl border border-white/[0.12] bg-[#1e1b2e]/88 backdrop-blur-2xl p-6 shadow-2xl"
+        className="w-full max-w-[400px] rounded-2xl border border-white/[0.12] bg-[rgb(var(--vesper-surface-rgb)/0.9)] backdrop-blur-2xl p-6 shadow-2xl"
       >
         <h2
           id="welcome-heading"
@@ -56,7 +56,7 @@ export function WelcomeModal({ onComplete, onSkip }: WelcomeModalProps) {
           autoFocus
           maxLength={32}
           aria-label="Your name"
-          className="w-full h-11 px-3.5 rounded-xl bg-white/[0.05] border border-violet-300/45 text-sm text-white placeholder:text-[#8480a1] focus:outline-none focus:border-violet-300 focus:ring-2 focus:ring-violet-400/20 transition-colors"
+          className="w-full h-11 px-3.5 rounded-xl bg-white/[0.05] border border-[rgb(var(--vesper-glow-rgb)/0.45)] text-sm text-white placeholder:text-[#8480a1] focus:outline-none focus:border-[var(--vesper-accent)] focus:ring-2 focus:ring-[rgb(var(--vesper-glow-rgb)/0.2)] transition-colors"
         />
 
         <div className="mt-5 flex items-center justify-end gap-2">

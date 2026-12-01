@@ -52,21 +52,21 @@ export function TopTabBar({
     }
     switch (tab.kind) {
       case 'home':
-        return <Home className="w-3.5 h-3.5 shrink-0 text-violet-200/85" aria-hidden="true" />;
+        return <Home className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
       case 'games':
-        return <Gamepad2 className="w-3.5 h-3.5 shrink-0 text-violet-200/85" aria-hidden="true" />;
+        return <Gamepad2 className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
       case 'youtube':
         return <Youtube className="w-3.5 h-3.5 shrink-0 text-rose-300/90" aria-hidden="true" />;
       case 'proxy':
-        return <Globe className="w-3.5 h-3.5 shrink-0 text-violet-200/85" aria-hidden="true" />;
+        return <Globe className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
       case 'favorites':
         return <Star className="w-3.5 h-3.5 shrink-0 text-amber-300/90" aria-hidden="true" />;
       case 'recent':
-        return <Clock className="w-3.5 h-3.5 shrink-0 text-violet-200/85" aria-hidden="true" />;
+        return <Clock className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
       case 'settings':
-        return <Settings className="w-3.5 h-3.5 shrink-0 text-violet-200/85" aria-hidden="true" />;
+        return <Settings className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
       default:
-        return <Gamepad2 className="w-3.5 h-3.5 shrink-0 text-violet-200/85" aria-hidden="true" />;
+        return <Gamepad2 className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
     }
   };
 

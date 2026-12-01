@@ -7,12 +7,14 @@ import {
   importGameSavesBundle,
   type GameSaveSummary,
 } from '../lib/gameSaves';
+import { CharacterEmblem } from './CharacterThemeLayer';
 import {
+  CHARACTER_PALETTE_IDS,
+  COLOR_PALETTE_IDS,
   DEFAULT_BACKGROUND_SETTINGS,
   PALETTE_CONFIGS,
   type BackdropDensity,
   type BackdropIntensity,
-  type BackdropPalette,
   type BackdropSpeed,
   type BackdropStyle,
   type BackgroundSettings,
@@ -169,7 +171,7 @@ export function SettingsView({
             onClick={() => onSelect(opt.id)}
             className={`relative px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
               active
-                ? 'border-violet-300/45 text-white'
+                ? 'border-[rgb(var(--vesper-glow-rgb)/0.45)] text-white'
                 : 'bg-white/[0.05] border-white/[0.1] text-[#b4b0cd] hover:text-white hover:bg-white/[0.1]'
             }`}
           >
@@ -177,7 +179,7 @@ export function SettingsView({
               <motion.span
                 layoutId={`settings-seg-${groupId}`}
                 transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                className="absolute inset-0 rounded-lg bg-violet-400/25 pointer-events-none"
+                className="absolute inset-0 rounded-lg bg-[rgb(var(--vesper-glow-rgb)/0.24)] pointer-events-none"
               />
             )}
             <span className="relative z-10">{opt.label}</span>
@@ -193,7 +195,7 @@ export function SettingsView({
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
-        className="rounded-2xl border border-white/[0.12] bg-[#1a1829]/76 backdrop-blur-2xl p-6 shadow-2xl space-y-7"
+        className="rounded-2xl border border-white/[0.12] bg-[rgb(var(--vesper-surface-rgb)/0.78)] backdrop-blur-2xl p-6 shadow-2xl space-y-7"
       >
         <div>
           <h1 className="font-display text-2xl font-bold text-white tracking-tight">
@@ -221,7 +223,7 @@ export function SettingsView({
                 onChange={(e) => setNameInput(e.target.value)}
                 placeholder="Your name"
                 maxLength={32}
-                className="flex-1 h-10 px-3.5 rounded-xl bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8480a1] focus:outline-none focus:border-violet-300/50"
+                className="flex-1 h-10 px-3.5 rounded-xl bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8480a1] focus:outline-none focus:border-[rgb(var(--vesper-glow-rgb)/0.55)]"
               />
               <button
                 type="submit"
@@ -246,7 +248,7 @@ export function SettingsView({
               onClick={() => onToggle24Hour(!use24Hour)}
               className={`px-3.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer shrink-0 ${
                 use24Hour
-                  ? 'bg-violet-400/25 border-violet-300/45 text-white'
+                  ? 'bg-[rgb(var(--vesper-glow-rgb)/0.24)] border-[rgb(var(--vesper-glow-rgb)/0.45)] text-white'
                   : 'bg-white/[0.06] border-white/[0.12] text-[#b4b0cd]'
               }`}
             >
@@ -286,7 +288,7 @@ export function SettingsView({
           <div className="space-y-2">
             <p className="text-xs font-medium text-[#cbc7e3]">Color Theme</p>
             <div className="flex flex-wrap gap-2">
-              {(Object.keys(PALETTE_CONFIGS) as BackdropPalette[]).map((pid) => {
+              {COLOR_PALETTE_IDS.map((pid) => {
                 const pal = PALETTE_CONFIGS[pid];
                 const active = backgroundSettings.palette === pid;
                 return (
@@ -308,7 +310,7 @@ export function SettingsView({
                       <motion.span
                         layoutId="settings-palette-pill"
                         transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                        className="absolute inset-0 rounded-lg bg-violet-400/20 pointer-events-none"
+                        className="absolute inset-0 rounded-lg bg-[rgb(var(--vesper-glow-rgb)/0.22)] pointer-events-none"
                       />
                     )}
                     <span
@@ -316,6 +318,44 @@ export function SettingsView({
                       style={{ backgroundColor: pal.swatch }}
                       aria-hidden="true"
                     />
+                    <span className="relative z-10">{pal.label}</span>
+                  </motion.button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-[#cbc7e3]">Character Theme</p>
+            <div className="flex flex-wrap gap-2">
+              {CHARACTER_PALETTE_IDS.map((pid) => {
+                const pal = PALETTE_CONFIGS[pid];
+                const active = backgroundSettings.palette === pid;
+                return (
+                  <motion.button
+                    key={pid}
+                    type="button"
+                    whileHover={{ scale: 1.03 }}
+                    whileTap={{ scale: 0.96 }}
+                    onClick={() =>
+                      onUpdateBackground({ ...backgroundSettings, palette: pid })
+                    }
+                    className={`relative flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'border-white/[0.32] text-white'
+                        : 'bg-white/[0.05] border-white/[0.1] text-[#b4b0cd] hover:text-white hover:bg-white/[0.1]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="settings-palette-pill"
+                        transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                        className="absolute inset-0 rounded-lg bg-[rgb(var(--vesper-glow-rgb)/0.24)] pointer-events-none"
+                      />
+                    )}
+                    <span className="relative z-10 flex items-center justify-center">
+                      <CharacterEmblem palette={pid} size={20} />
+                    </span>
                     <span className="relative z-10">{pal.label}</span>
                   </motion.button>
                 );
@@ -369,7 +409,7 @@ export function SettingsView({
                 }
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                   backgroundSettings.vignette
-                    ? 'bg-violet-400/25 border-violet-300/45 text-white'
+                    ? 'bg-[rgb(var(--vesper-glow-rgb)/0.24)] border-[rgb(var(--vesper-glow-rgb)/0.45)] text-white'
                     : 'bg-white/[0.06] border-white/[0.12] text-[#b4b0cd]'
                 }`}
               >
@@ -417,7 +457,7 @@ export function SettingsView({
                 value={wispInput}
                 onChange={(e) => setWispInput(e.target.value)}
                 placeholder="Default: /wisp/ (or wss://wisp.mercurywork.shop/ on Vercel)"
-                className="flex-1 h-10 px-3.5 rounded-xl bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8480a1] focus:outline-none focus:border-violet-300/50"
+                className="flex-1 h-10 px-3.5 rounded-xl bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8480a1] focus:outline-none focus:border-[rgb(var(--vesper-glow-rgb)/0.55)]"
               />
               <motion.button
                 type="submit"
@@ -478,7 +518,9 @@ export function SettingsView({
             </div>
           </div>
           {saveMessage && (
-            <p className="text-xs text-violet-200">{saveMessage}</p>
+            <p className="text-xs font-medium" style={{ color: 'var(--vesper-accent)' }}>
+              {saveMessage}
+            </p>
           )}
         </section>
 

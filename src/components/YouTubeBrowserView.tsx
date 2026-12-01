@@ -461,7 +461,7 @@ export function YouTubeBrowserView({
   return (
     <div className="relative z-10 mx-auto max-w-[1340px] px-4 sm:px-6 pt-3 pb-28">
       {/* Top YouTube Header & Navigation */}
-      <div className="rounded-2xl border border-white/[0.11] bg-[#181626]/82 backdrop-blur-2xl p-4 sm:p-5 mb-6 shadow-xl">
+      <div className="rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.82)] backdrop-blur-2xl p-4 sm:p-5 mb-6 shadow-xl">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-4">
           <div className="flex items-center gap-3">
             <button
@@ -585,7 +585,7 @@ export function YouTubeBrowserView({
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-          className="rounded-2xl border border-white/[0.11] bg-[#181626]/78 backdrop-blur-2xl px-6 py-12 sm:py-16 text-center shadow-2xl"
+          className="rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.8)] backdrop-blur-2xl px-6 py-12 sm:py-16 text-center shadow-2xl"
         >
           <div className="mx-auto max-w-xl flex flex-col items-center">
             <div className="w-14 h-14 rounded-2xl bg-rose-500/14 border border-rose-400/25 flex items-center justify-center mb-5 shadow-lg">
@@ -694,7 +694,7 @@ export function YouTubeBrowserView({
 
       {/* Channel Header Banner when viewing a single channel */}
       {activeTab === 'channel' && selectedChannel && !activeVideo && (
-        <div className="rounded-2xl border border-white/[0.11] bg-[#181626]/82 backdrop-blur-2xl p-5 mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl">
+        <div className="rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.82)] backdrop-blur-2xl p-5 mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl">
           <div className="flex items-center gap-4 min-w-0">
             <button
               type="button"
@@ -763,7 +763,7 @@ export function YouTubeBrowserView({
 
       {/* Subscribed Creators Filter Strip on Subscriptions Tab */}
       {activeTab === 'subscriptions' && !activeVideo && subscriptions.length > 0 && (
-        <div className="rounded-2xl border border-white/[0.1] bg-[#181626]/72 backdrop-blur-xl p-3.5 mb-6 flex items-center gap-2 overflow-x-auto no-scrollbar">
+        <div className="rounded-2xl border border-white/[0.1] bg-[rgb(var(--vesper-surface-rgb)/0.75)] backdrop-blur-xl p-3.5 mb-6 flex items-center gap-2 overflow-x-auto no-scrollbar">
           <span className="text-xs font-medium text-[#9e9bb8] px-2 whitespace-nowrap shrink-0">
             Channels
           </span>
@@ -808,7 +808,7 @@ export function YouTubeBrowserView({
             }`}
           >
             {/* Primary Video Stage */}
-            <div className="rounded-2xl border border-white/[0.12] bg-[#161423]/90 backdrop-blur-2xl overflow-hidden shadow-2xl">
+            <div className="rounded-2xl border border-white/[0.12] bg-[rgb(var(--vesper-surface-rgb)/0.9)] backdrop-blur-2xl overflow-hidden shadow-2xl">
               <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-white/[0.08] bg-white/[0.03]">
                 <button
                   type="button"
@@ -978,7 +978,7 @@ export function YouTubeBrowserView({
             {!theaterMode && upNextVideos.length > 0 && (
               <aside
                 aria-label="Up Next"
-                className="rounded-2xl border border-white/[0.11] bg-[#181626]/80 backdrop-blur-2xl p-3.5 flex flex-col max-h-[600px]"
+                className="rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.82)] backdrop-blur-2xl p-3.5 flex flex-col max-h-[600px]"
               >
                 <div className="flex items-center justify-between px-1 pb-3 mb-2 border-b border-white/[0.08]">
                   <h3 className="font-display text-sm font-semibold text-white">Up Next</h3>
@@ -1047,7 +1047,7 @@ export function YouTubeBrowserView({
                 return (
                   <div
                     key={ch.id}
-                    className="flex items-center justify-between gap-4 p-4 rounded-2xl border border-white/[0.11] bg-[#1a1829]/82 hover:bg-[#221f35]/90 backdrop-blur-xl transition-colors shadow-lg"
+                    className="flex items-center justify-between gap-4 p-4 rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.82)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.95)] backdrop-blur-xl transition-colors shadow-lg"
                   >
                     <button
                       type="button"
@@ -1130,7 +1130,7 @@ export function YouTubeBrowserView({
 
       {/* Error State */}
       {!loading && error && (
-        <div className="rounded-2xl border border-rose-400/30 bg-[#251828]/80 backdrop-blur-xl p-8 text-center">
+        <div className="rounded-2xl border border-rose-400/30 bg-[rgb(var(--vesper-surface-rgb)/0.85)] backdrop-blur-xl p-8 text-center">
           <h2 className="font-display text-lg font-semibold text-white mb-1">
             Unable to load videos
           </h2>
@@ -1149,7 +1149,7 @@ export function YouTubeBrowserView({
 
       {/* Empty States for Subscriptions / Saved / History / Search */}
       {!loading && !error && !isIdleSearchPrompt && displayedVideos.length === 0 && (
-        <div className="rounded-2xl border border-white/[0.1] bg-[#1a1829]/75 backdrop-blur-xl p-10 text-center">
+        <div className="rounded-2xl border border-white/[0.1] bg-[rgb(var(--vesper-surface-rgb)/0.78)] backdrop-blur-xl p-10 text-center">
           {activeTab === 'subscriptions' && (
             <Users className="w-8 h-8 text-[#9e9bb8] mx-auto mb-3" aria-hidden="true" />
           )}
@@ -1201,8 +1201,8 @@ export function YouTubeBrowserView({
                   whileHover={{ y: -4 }}
                   className={`group relative flex flex-col rounded-2xl border backdrop-blur-xl overflow-hidden transition-colors shadow-lg ${
                     isCurrentlyPlaying
-                      ? 'border-rose-300/45 bg-[#241f35]/90'
-                      : 'border-white/[0.09] bg-[#1a1828]/80 hover:bg-[#232037]/90 hover:border-white/[0.22]'
+                      ? 'border-rose-300/45 bg-[rgb(var(--vesper-surface-rgb)/0.96)]'
+                      : 'border-white/[0.09] bg-[rgb(var(--vesper-surface-rgb)/0.8)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.95)] hover:border-white/[0.22]'
                   }`}
                 >
                   <button

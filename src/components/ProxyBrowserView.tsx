@@ -212,7 +212,7 @@ export function ProxyBrowserView({
       } relative z-10 flex-col w-full px-3 sm:px-5 pb-20`}
       style={{ height: 'calc(100vh - 60px)' }}
     >
-      <div className="flex flex-col flex-1 min-h-0 rounded-2xl border border-white/[0.12] bg-[#161423]/90 backdrop-blur-xl shadow-2xl overflow-hidden">
+      <div className="flex flex-col flex-1 min-h-0 rounded-2xl border border-white/[0.12] bg-[rgb(var(--vesper-surface-rgb)/0.9)] backdrop-blur-xl shadow-2xl overflow-hidden">
         {/* Browser Navigation Bar */}
         <div className="flex items-center gap-2 px-3 py-2 border-b border-white/[0.08] bg-white/[0.03] shrink-0">
           <div className="flex items-center gap-1 shrink-0">
@@ -250,7 +250,7 @@ export function ProxyBrowserView({
 
           <form onSubmit={handleSubmit} className="relative flex-1 min-w-0">
             <Lock
-              className="w-3.5 h-3.5 text-violet-300/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-3.5 h-3.5 text-[var(--vesper-accent)] opacity-80 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
             />
             <input
@@ -259,7 +259,7 @@ export function ProxyBrowserView({
               onChange={(e) => setAddressInput(e.target.value)}
               placeholder="Enter URL or search the web..."
               aria-label="Proxy address bar"
-              className="w-full h-9 pl-9 pr-3 rounded-xl bg-white/[0.06] border border-white/[0.11] text-xs sm:text-sm text-white placeholder:text-[#8e8aad] focus:outline-none focus:border-violet-300/45 transition-colors"
+              className="w-full h-9 pl-9 pr-3 rounded-xl bg-white/[0.06] border border-white/[0.11] text-xs sm:text-sm text-white placeholder:text-[#8e8aad] focus:outline-none focus:border-[rgb(var(--vesper-glow-rgb)/0.5)] transition-colors"
             />
           </form>
 
@@ -275,7 +275,7 @@ export function ProxyBrowserView({
                 }
                 className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-medium text-[#b4b0cd] px-2"
               >
-                <ShieldCheck className="w-3.5 h-3.5 text-violet-300" aria-hidden="true" />
+                <ShieldCheck className="w-3.5 h-3.5 text-[var(--vesper-accent)]" aria-hidden="true" />
                 {pageState.transport === 'epoxy-tls' ? 'Epoxy TLS' : 'Server Proxy'}
               </span>
             )}
@@ -314,7 +314,7 @@ export function ProxyBrowserView({
         </div>
 
         {/* Viewport Stage */}
-        <div className="relative flex-1 min-h-0 bg-[#100f1a]">
+        <div className="relative flex-1 min-h-0 bg-[var(--vesper-bg-deep)]">
           {!currentUrl ? (
             <motion.div
               initial={{ opacity: 0, y: 10 }}
@@ -323,7 +323,7 @@ export function ProxyBrowserView({
               className="h-full flex flex-col items-center justify-center px-6 text-center"
             >
               <div className="w-14 h-14 rounded-2xl bg-white/[0.06] border border-white/[0.12] flex items-center justify-center mb-4">
-                <Globe className="w-6 h-6 text-violet-300" aria-hidden="true" />
+                <Globe className="w-6 h-6 text-[var(--vesper-accent)]" aria-hidden="true" />
               </div>
               <h2 className="font-display text-xl font-bold text-white tracking-tight">
                 Vesper Web Proxy
@@ -342,7 +342,7 @@ export function ProxyBrowserView({
                   value={addressInput}
                   onChange={(e) => setAddressInput(e.target.value)}
                   placeholder="Search or enter https://..."
-                  className="w-full h-11 pl-11 pr-24 rounded-full bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8e8aad] focus:outline-none focus:border-violet-300/50 transition-colors"
+                  className="w-full h-11 pl-11 pr-24 rounded-full bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#8e8aad] focus:outline-none focus:border-[rgb(var(--vesper-glow-rgb)/0.5)] transition-colors"
                 />
                 <motion.button
                   whileTap={{ scale: 0.96 }}
@@ -417,11 +417,11 @@ export function ProxyBrowserView({
                 className="absolute inset-0 z-20 flex flex-col items-center justify-center"
                 style={{
                   background:
-                    'radial-gradient(circle at 55% 35%, #221f35 0%, #171525 55%, #100f1a 100%)',
+                    'radial-gradient(circle at 55% 35%, var(--vesper-bg-top) 0%, var(--vesper-bg-mid) 55%, var(--vesper-bg-deep) 100%)',
                 }}
               >
                 <div className="w-12 h-12 rounded-2xl bg-white/[0.07] border border-white/[0.14] flex items-center justify-center mb-4">
-                  <Globe className="w-5 h-5 text-violet-200 animate-pulse" aria-hidden="true" />
+                  <Globe className="w-5 h-5 text-[var(--vesper-accent)] animate-pulse" aria-hidden="true" />
                 </div>
                 <p className="text-sm font-semibold text-white">
                   Connecting through proxy...
@@ -431,8 +431,10 @@ export function ProxyBrowserView({
                 </p>
                 <div className="mt-4 w-44 h-[3px] rounded-full bg-white/[0.1] overflow-hidden">
                   <div
-                    className="h-full w-1/2 rounded-full bg-gradient-to-r from-violet-300/70 via-white/80 to-violet-300/70"
+                    className="h-full w-1/2 rounded-full"
                     style={{
+                      background:
+                        'linear-gradient(90deg, transparent, var(--vesper-accent), rgba(255,255,255,0.85), var(--vesper-accent), transparent)',
                       animation: 'vesper-proxy-bar 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite',
                     }}
                   />

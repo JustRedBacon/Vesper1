@@ -15,6 +15,37 @@
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        try {
+          var palettes = {
+            vesper: { top: '#221f35', mid: '#171525', deep: '#100f1a', surf: '24 22 38', dot: '214 206 245', glow: '167 139 250', accent: '#a78bfa' },
+            indigo: { top: '#192544', mid: '#121931', deep: '#0c101f', surf: '18 25 48', dot: '190 214 255', glow: '96 165 250', accent: '#60a5fa' },
+            rose: { top: '#351d2e', mid: '#22131f', deep: '#130b12', surf: '34 19 31', dot: '246 198 224', glow: '244 114 182', accent: '#f472b6' },
+            emerald: { top: '#142d2a', mid: '#0f201e', deep: '#091413', surf: '15 32 30', dot: '178 238 216', glow: '52 211 153', accent: '#34d399' },
+            amber: { top: '#302218', mid: '#1f1611', deep: '#130e0b', surf: '31 22 17', dot: '246 216 180', glow: '251 191 36', accent: '#fbbf24' },
+            mario: { top: '#3a1820', mid: '#231018', deep: '#130910', surf: '35 16 24', dot: '255 214 198', glow: '239 68 68', accent: '#ef4444' },
+            sonic: { top: '#162b54', mid: '#0f1d3b', deep: '#081024', surf: '15 29 59', dot: '186 226 255', glow: '56 189 248', accent: '#38bdf8' },
+            link: { top: '#173324', mid: '#102219', deep: '#09140f', surf: '16 34 25', dot: '198 242 206', glow: '52 211 153', accent: '#22c55e' },
+            kirby: { top: '#3b1b34', mid: '#261224', deep: '#150a15', surf: '38 18 36', dot: '255 208 232', glow: '244 114 182', accent: '#f472b6' },
+            pacman: { top: '#222048', mid: '#151432', deep: '#0b0a1c', surf: '21 20 50', dot: '254 238 168', glow: '250 204 21', accent: '#facc15' }
+          };
+          var raw = localStorage.getItem('vesper.background.v1');
+          var parsed = raw ? JSON.parse(raw) : null;
+          var pid = parsed && parsed.palette && palettes[parsed.palette] ? parsed.palette : 'vesper';
+          var p = palettes[pid];
+          var root = document.documentElement;
+          root.dataset.palette = pid;
+          root.style.setProperty('--vesper-bg-top', p.top);
+          root.style.setProperty('--vesper-bg-mid', p.mid);
+          root.style.setProperty('--vesper-bg-deep', p.deep);
+          root.style.setProperty('--vesper-surface-rgb', p.surf);
+          root.style.setProperty('--vesper-dot-rgb', p.dot);
+          root.style.setProperty('--vesper-glow-rgb', p.glow);
+          root.style.setProperty('--vesper-accent', p.accent);
+        } catch (_) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -22,9 +53,8 @@
       rel="stylesheet"
     />
   </head>
-  <body class="bg-[#12111d] text-[#eceaf8] antialiased selection:bg-violet-400/30 selection:text-white">
+  <body class="bg-[var(--vesper-bg-deep)] text-[#eceaf8] antialiased selection:bg-white/20 selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

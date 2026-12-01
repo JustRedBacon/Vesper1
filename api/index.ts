@@ -8,6 +8,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
+import { GoogleGenAI } from "@google/genai";
 
 const gzipAsync = promisify(zlib.gzip);
 
@@ -454,8 +455,20 @@ async function streamUpstream(
       return false;
     }
 
-    // Vercel serverless functions cap response bodies at 4.5 MB; redirect large game binaries directly to CDN
+    // Guard against CDN rate-limit error pages served as HTTP 200 for binary game chunks
     const contentLength = Number(upstream.headers.get("content-length") || 0);
+    const upstreamCt = (upstream.headers.get("content-type") || "").toLowerCase();
+    if (
+      contentLength > 0 &&
+      contentLength <= 1024 &&
+      upstreamCt.startsWith("text/") &&
+      !fallbackMime.startsWith("text/")
+    ) {
+      await upstream.body?.cancel().catch(() => {});
+      return false;
+    }
+
+    // Vercel serverless functions cap response bodies at 4.5 MB; redirect large game binaries directly to CDN
     if (IS_VERCEL && contentLength > VERCEL_MAX_PROXY_BYTES) {
       await upstream.body?.cancel().catch(() => {});
       res.redirect(302, targetUrl);
@@ -595,7 +608,7 @@ html:has(.loader-ui:not([hidden])) body {
   padding: 24px;
   font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
   color: var(--loader-text);
-  background: radial-gradient(circle at 55% 35%, #221f35 0%, #171525 55%, #100f1a 100%);
+  background: radial-gradient(circle at 55% 35%, var(--loader-bg-top, #221f35) 0%, var(--loader-bg-mid, #171525) 55%, var(--loader-bg-deep, #100f1a) 100%);
 }
 .loader-ui[hidden] {
   display: none !important;
@@ -605,8 +618,7 @@ html:has(.loader-ui:not([hidden])) body {
   padding: 28px 24px;
   border-radius: 20px;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(26, 24, 41, 0.85);
-  backdrop-filter: blur(20px);
+  background: rgba(24, 22, 38, 0.88);
   text-align: center;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
 }
@@ -656,17 +668,31 @@ html:has(.loader-ui:not([hidden])) body {
 }
 .loader-ui .loader-track {
   width: 100%;
-  height: 6px;
+  height: 8px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.13);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   overflow: hidden;
+  position: relative;
 }
 .loader-ui .loader-fill {
   height: 100%;
-  width: 0%;
+  width: calc(var(--loader-value, 0) * 100%);
+  min-width: 0%;
+  max-width: 100%;
   border-radius: 9999px;
-  background: linear-gradient(90deg, #a78bfa, #e0d7ff);
-  transition: width 150ms ease;
+  background: linear-gradient(90deg, var(--loader-accent, #a78bfa), #f3eeff);
+  box-shadow: 0 0 12px var(--loader-glow, rgba(167, 139, 250, 0.55));
+  transition: width 120ms linear;
+}
+.loader-ui[data-state="loading"] .loader-fill,
+.loader-ui[data-state="preparing"] .loader-fill {
+  width: 42% !important;
+  animation: vesper-loader-slide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes vesper-loader-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(250%); }
 }
 .loader-ui .loader-meta {
   margin: 8px 0 0;
@@ -709,6 +735,38 @@ const CLEAN_SAVE_SHIM = `
 (function () {
   if (window.__vesperSaveShimInstalled) return;
   window.__vesperSaveShimInstalled = true;
+
+  // Match in-game loader theme palette with active Vesper theme
+  function syncLoaderTheme() {
+    try {
+      var bgRaw = localStorage.getItem("vesper.background.v1");
+      var parsed = bgRaw ? JSON.parse(bgRaw) : null;
+      var pid = parsed && parsed.palette ? parsed.palette : "vesper";
+      var map = {
+        vesper: { top: "#221f35", mid: "#171525", deep: "#100f1a", accent: "#a78bfa", glow: "rgba(167,139,250,0.55)" },
+        indigo: { top: "#192544", mid: "#121931", deep: "#0c101f", accent: "#60a5fa", glow: "rgba(96,165,250,0.55)" },
+        rose: { top: "#351d2e", mid: "#22131f", deep: "#130b12", accent: "#f472b6", glow: "rgba(244,114,182,0.55)" },
+        emerald: { top: "#142d2a", mid: "#0f201e", deep: "#091413", accent: "#34d399", glow: "rgba(52,211,153,0.55)" },
+        amber: { top: "#302218", mid: "#1f1611", deep: "#130e0b", accent: "#fbbf24", glow: "rgba(251,191,36,0.55)" },
+        mario: { top: "#3a1820", mid: "#231018", deep: "#130910", accent: "#ef4444", glow: "rgba(239,68,68,0.55)" },
+        sonic: { top: "#162b54", mid: "#0f1d3b", deep: "#081024", accent: "#38bdf8", glow: "rgba(56,189,248,0.55)" },
+        link: { top: "#173324", mid: "#102219", deep: "#09140f", accent: "#22c55e", glow: "rgba(34,197,94,0.55)" },
+        kirby: { top: "#3b1b34", mid: "#261224", deep: "#150a15", accent: "#f472b6", glow: "rgba(244,114,182,0.55)" },
+        pacman: { top: "#222048", mid: "#151432", deep: "#0b0a1c", accent: "#facc15", glow: "rgba(250,204,21,0.55)" }
+      };
+      var pal = map[pid] || map.vesper;
+      var els = document.querySelectorAll("#game-loading, #unity-cdn-loading");
+      for (var i = 0; i < els.length; i++) {
+        els[i].style.setProperty("--loader-bg-top", pal.top);
+        els[i].style.setProperty("--loader-bg-mid", pal.mid);
+        els[i].style.setProperty("--loader-bg-deep", pal.deep);
+        els[i].style.setProperty("--loader-accent", pal.accent);
+        els[i].style.setProperty("--loader-glow", pal.glow);
+      }
+    } catch (_) {}
+  }
+  syncLoaderTheme();
+  document.addEventListener("DOMContentLoaded", syncLoaderTheme);
 
   try {
     if (navigator.storage && typeof navigator.storage.persist === "function") {
@@ -835,7 +893,7 @@ const CLEAN_SAVE_SHIM = `
     flushAllSaves("beforeunload");
   });
   window.setInterval(function () {
-    flushAllSaves("interval");
+    if (!document.hidden) flushAllSaves("interval");
   }, 5000);
 
   window.addEventListener("message", function (event) {
@@ -2121,6 +2179,487 @@ export function createApp() {
     }
   });
 
+  // 1c. Vesper AI Chat Endpoint (Server-side Gemini API)
+  app.post("/api/ai/chat", async (req: Request, res: Response) => {
+    const apiKey = String(process.env.GEMINI_API_KEY || "").trim();
+    if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+      return res.status(503).json({
+        error: "Gemini API key is not configured on this server.",
+      });
+    }
+
+    const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+    const normalizedMessages = rawMessages
+      .filter(
+        (m: unknown): m is { role: string; text: string } =>
+          Boolean(m) &&
+          typeof (m as { role?: unknown }).role === "string" &&
+          typeof (m as { text?: unknown }).text === "string",
+      )
+      .slice(-20)
+      .map((m: { role: string; text: string }) => ({
+        role: m.role === "assistant" ? ("model" as const) : ("user" as const),
+        parts: [{ text: m.text.trim().slice(0, 6000) }],
+      }))
+      .filter((m: { parts: { text: string }[] }) => m.parts[0].text.length > 0);
+
+    if (normalizedMessages.length === 0) {
+      return res.status(400).json({ error: "Please enter a message." });
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: { "User-Agent": "aistudio-build" },
+        },
+      });
+
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: normalizedMessages,
+        config: {
+          systemInstruction:
+            "You are Vesper AI, a helpful, concise, friendly study, coding, and gaming assistant inside the Vesper web workspace. Keep answers clear, accurate, and easy to scan.",
+          temperature: 0.7,
+          maxOutputTokens: 2048,
+        },
+      });
+
+      const reply = (response.text || "").trim();
+      if (!reply) {
+        return res.status(502).json({
+          error: "No response generated. Please try rephrasing your prompt.",
+        });
+      }
+
+      return res.json({
+        reply,
+        model: "gemini-4-hydrogen",
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Unable to reach Gemini AI";
+      return res.status(502).json({ error: message });
+    }
+  });
+
+  // 1d. Vesper Music API (Monochrome tracks.monochrome.st / HiFi mirrors + Audius + Deezer/iTunes fallbacks)
+  interface NormalizedMusicTrack {
+    id: string;
+    title: string;
+    artist: string;
+    album: string;
+    cover: string;
+    duration: number;
+    provider: "monochrome" | "audius" | "deezer" | "itunes";
+    streamUrl: string;
+    qualityLabel: string;
+    isPreview?: boolean;
+    sourceUrl?: string;
+  }
+
+  const MONOCHROME_HIFI_MIRRORS = [
+    "https://api.monochrome.tf",
+    "https://eu-central.monochrome.tf",
+    "https://us-west.monochrome.tf",
+    "https://arran.monochrome.tf",
+    "https://tidal.kinoplus.online",
+  ];
+  const AUDIUS_DISCOVERY_BASES = [
+    "https://discoveryprovider.audius.co",
+    "https://discoveryprovider2.audius.co",
+  ];
+  const musicSearchCache = new Map<
+    string,
+    {
+      tracks: NormalizedMusicTrack[];
+      monochromeReachable: boolean;
+      at: number;
+    }
+  >();
+  const MUSIC_CACHE_TTL_MS = 5 * 60 * 1000;
+
+  async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 4500): Promise<T | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, {
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "vesper-music/1.0",
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!resp.ok) return null;
+      return (await resp.json()) as T;
+    } catch {
+      clearTimeout(timer);
+      return null;
+    }
+  }
+
+  function tidalCoverUrl(coverUuid: unknown): string {
+    if (typeof coverUuid !== "string" || !coverUuid.trim()) return "";
+    const trimmed = coverUuid.trim();
+    if (trimmed.startsWith("https://")) return trimmed;
+    return `https://resources.tidal.com/images/${trimmed.replace(/-/g, "/")}/320x320.jpg`;
+  }
+
+  async function searchMonochromeTracks(query: string): Promise<{
+    tracks: NormalizedMusicTrack[];
+    reachable: boolean;
+  }> {
+    // 1. Primary Monochrome tracks API (tracks.monochrome.st)
+    const tracksData = await fetchJsonWithTimeout<{
+      tracks?: any[];
+    }>(`https://tracks.monochrome.st/search?q=${encodeURIComponent(query)}`, 3500);
+
+    if (tracksData && Array.isArray(tracksData.tracks)) {
+      const normalized = tracksData.tracks
+        .map((item): NormalizedMusicTrack | null => {
+          const trackId = String(item?.trackId || item?.id || "").trim();
+          const title = String(item?.title || "").trim();
+          if (!trackId || !title) return null;
+          const artist =
+            item?.artistNames?.[0] ||
+            item?.artists?.[0]?.name ||
+            item?.artists?.[0]?.displayName ||
+            "Unknown Artist";
+          const album =
+            item?.albumTitle ||
+            item?.releaseTitle ||
+            item?.release?.title ||
+            "Single";
+          const rawDur = Number(item?.duration || 0);
+          const duration = rawDur > 1000 ? Math.round(rawDur / 1000) : Math.round(rawDur);
+          const cover = safeHttpsImageUrl(item?.artwork || item?.cover);
+          return {
+            id: `mono:${trackId}`,
+            title,
+            artist: String(artist),
+            album: String(album),
+            cover,
+            duration: Number.isFinite(duration) ? duration : 0,
+            provider: "monochrome",
+            streamUrl: `/api/music/stream?provider=monochrome&id=${encodeURIComponent(trackId)}`,
+            qualityLabel: "Monochrome FLAC",
+            sourceUrl: `https://monochrome.tf`,
+          };
+        })
+        .filter((t): t is NormalizedMusicTrack => Boolean(t));
+
+      return { tracks: normalized.slice(0, 24), reachable: true };
+    }
+
+    // 2. Monochrome HiFi API mirrors fallback (probe concurrently so blocked mirrors never stall sequentially)
+    try {
+      const firstHit = await Promise.any(
+        MONOCHROME_HIFI_MIRRORS.map(async (mirror) => {
+          const hifiData = await fetchJsonWithTimeout<{
+            data?: { items?: any[] };
+            items?: any[];
+          }>(`${mirror}/search/?s=${encodeURIComponent(query)}`, 2800);
+          const rawItems = hifiData?.data?.items || hifiData?.items;
+          if (!Array.isArray(rawItems) || rawItems.length === 0) {
+            throw new Error("Empty mirror response");
+          }
+          return { mirror, rawItems };
+        }),
+      );
+
+      const normalized = firstHit.rawItems
+        .map((item): NormalizedMusicTrack | null => {
+          const id = String(item?.id || "").trim();
+          const title = String(item?.title || "").trim();
+          if (!id || !title) return null;
+          const artist =
+            item?.artist?.name ||
+            (Array.isArray(item?.artists)
+              ? item.artists.map((a: any) => a?.name).filter(Boolean).join(", ")
+              : "") ||
+            "Unknown Artist";
+          const album = item?.album?.title || "Single";
+          const cover = tidalCoverUrl(item?.album?.cover || item?.cover);
+          const duration = Math.round(Number(item?.duration || 0));
+          return {
+            id: `hifi:${id}`,
+            title,
+            artist,
+            album,
+            cover,
+            duration: Number.isFinite(duration) ? duration : 0,
+            provider: "monochrome",
+            streamUrl: `/api/music/stream?provider=hifi&id=${encodeURIComponent(id)}&host=${encodeURIComponent(firstHit.mirror)}`,
+            qualityLabel: "Monochrome Hi-Fi",
+            sourceUrl: "https://monochrome.tf",
+          };
+        })
+        .filter((t): t is NormalizedMusicTrack => Boolean(t));
+
+      return { tracks: normalized.slice(0, 24), reachable: true };
+    } catch {
+      return { tracks: [], reachable: false };
+    }
+  }
+
+  async function searchAudiusTracks(query: string): Promise<NormalizedMusicTrack[]> {
+    for (const base of AUDIUS_DISCOVERY_BASES) {
+      const data = await fetchJsonWithTimeout<{ data?: any[] }>(
+        `${base}/v1/tracks/search?query=${encodeURIComponent(query)}&limit=14&app_name=vesper`,
+        4500,
+      );
+      if (data && Array.isArray(data.data) && data.data.length > 0) {
+        return data.data
+          .map((t): NormalizedMusicTrack | null => {
+            const id = String(t?.id || "").trim();
+            const title = String(t?.title || "").trim();
+            if (!id || !title) return null;
+            const artist = String(t?.user?.name || t?.user?.handle || "Independent Artist");
+            const cover = safeHttpsImageUrl(
+              t?.artwork?.["480x480"] || t?.artwork?.["150x150"] || t?.artwork?.["1000x1000"],
+            );
+            const duration = Math.round(Number(t?.duration || 0));
+            return {
+              id: `audius:${id}`,
+              title,
+              artist,
+              album: String(t?.genre || "Audius"),
+              cover,
+              duration: Number.isFinite(duration) ? duration : 0,
+              provider: "audius",
+              streamUrl: `/api/music/stream?provider=audius&id=${encodeURIComponent(id)}`,
+              qualityLabel: "Full Stream",
+              sourceUrl: t?.permalink ? `https://audius.co${t.permalink}` : undefined,
+            };
+          })
+          .filter((t): t is NormalizedMusicTrack => Boolean(t));
+      }
+    }
+    return [];
+  }
+
+  async function searchDeezerAndItunesTracks(query: string): Promise<NormalizedMusicTrack[]> {
+    const [deezerData, itunesData] = await Promise.all([
+      fetchJsonWithTimeout<{ data?: any[] }>(
+        `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=16`,
+        4500,
+      ),
+      fetchJsonWithTimeout<{ results?: any[] }>(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&limit=10`,
+        4500,
+      ),
+    ]);
+
+    const seen = new Set<string>();
+    const combined: NormalizedMusicTrack[] = [];
+
+    if (deezerData && Array.isArray(deezerData.data)) {
+      for (const item of deezerData.data) {
+        const id = String(item?.id || "").trim();
+        const title = String(item?.title_short || item?.title || "").trim();
+        if (!id || !title) continue;
+        const artist = String(item?.artist?.name || "Unknown Artist");
+        const dedupeKey = `${title.toLowerCase()}::${artist.toLowerCase()}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        combined.push({
+          id: `deezer:${id}`,
+          title,
+          artist,
+          album: String(item?.album?.title || "Single"),
+          cover: safeHttpsImageUrl(item?.album?.cover_medium || item?.album?.cover),
+          duration: Math.round(Number(item?.duration || 0)),
+          provider: "deezer",
+          streamUrl: `/api/music/stream?provider=deezer&id=${encodeURIComponent(id)}`,
+          qualityLabel: "30s Preview · Full Audio",
+          isPreview: true,
+          sourceUrl: typeof item?.link === "string" ? item.link : undefined,
+        });
+      }
+    }
+
+    if (itunesData && Array.isArray(itunesData.results)) {
+      for (const item of itunesData.results) {
+        const id = String(item?.trackId || "").trim();
+        const title = String(item?.trackName || "").trim();
+        if (!id || !title) continue;
+        const artist = String(item?.artistName || "Unknown Artist");
+        const dedupeKey = `${title.toLowerCase()}::${artist.toLowerCase()}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        const rawArt = String(item?.artworkUrl100 || "").replace("100x100bb", "300x300bb");
+        combined.push({
+          id: `itunes:${id}`,
+          title,
+          artist,
+          album: String(item?.collectionName || "Single"),
+          cover: safeHttpsImageUrl(rawArt),
+          duration: Math.round(Number(item?.trackTimeMillis || 0) / 1000),
+          provider: "itunes",
+          streamUrl: safeHttpsImageUrl(item?.previewUrl),
+          qualityLabel: "30s Preview · Full Audio",
+          isPreview: true,
+        });
+      }
+    }
+
+    return combined.slice(0, 20);
+  }
+
+  app.get("/api/music/search", async (req: Request, res: Response) => {
+    const rawQuery = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    const query = rawQuery.slice(0, 120) || "top hits 2026";
+    const cacheKey = query.toLowerCase();
+
+    const cached = musicSearchCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < MUSIC_CACHE_TTL_MS) {
+      return res.json({
+        query,
+        tracks: cached.tracks,
+        monochromeReachable: cached.monochromeReachable,
+      });
+    }
+
+    try {
+      const [monoResult, audiusTracks, catalogTracks] = await Promise.all([
+        searchMonochromeTracks(query),
+        searchAudiusTracks(query),
+        searchDeezerAndItunesTracks(query),
+      ]);
+
+      const merged: NormalizedMusicTrack[] = [];
+      const seen = new Set<string>();
+      const pushUnique = (list: NormalizedMusicTrack[]) => {
+        for (const t of list) {
+          const key = `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          merged.push(t);
+        }
+      };
+
+      pushUnique(monoResult.tracks);
+      pushUnique(catalogTracks);
+      pushUnique(audiusTracks);
+
+      const finalTracks = merged.slice(0, 30);
+      if (musicSearchCache.size >= 80) {
+        const oldest = musicSearchCache.keys().next().value;
+        if (oldest) musicSearchCache.delete(oldest);
+      }
+      if (finalTracks.length > 0) {
+        musicSearchCache.set(cacheKey, {
+          tracks: finalTracks,
+          monochromeReachable: monoResult.reachable,
+          at: Date.now(),
+        });
+      }
+
+      return res.json({
+        query,
+        tracks: finalTracks,
+        monochromeReachable: monoResult.reachable,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Music search failed";
+      return res.status(502).json({ error: message });
+    }
+  });
+
+  app.get("/api/music/stream", async (req: Request, res: Response) => {
+    const provider = String(req.query.provider || "").trim().toLowerCase();
+    const id = String(req.query.id || "").trim();
+    if (!provider || !id || !/^[A-Za-z0-9_.:-]{1,80}$/.test(id)) {
+      return res.status(400).json({ error: "Invalid track stream parameters" });
+    }
+
+    let targetStreamUrl = "";
+    let fallbackMime = "audio/mpeg";
+
+    if (provider === "monochrome") {
+      targetStreamUrl = `https://tracks.monochrome.st/track/${encodeURIComponent(id)}`;
+      fallbackMime = "audio/flac";
+    } else if (provider === "hifi") {
+      const rawHost = String(req.query.host || "").trim();
+      const allowedMirror = MONOCHROME_HIFI_MIRRORS.find((m) => m === rawHost) || MONOCHROME_HIFI_MIRRORS[0];
+      const info = await fetchJsonWithTimeout<{
+        data?: { manifest?: string; manifestMimeType?: string };
+        manifest?: string;
+      }>(`${allowedMirror}/track/?id=${encodeURIComponent(id)}&quality=HIGH`, 5000);
+      const manifestB64 = info?.data?.manifest || info?.manifest || "";
+      if (manifestB64) {
+        try {
+          const decoded = JSON.parse(
+            Buffer.from(manifestB64, "base64").toString("utf8"),
+          ) as { urls?: string[]; mimeType?: string };
+          if (Array.isArray(decoded.urls) && typeof decoded.urls[0] === "string") {
+            targetStreamUrl = decoded.urls[0];
+            if (decoded.mimeType) fallbackMime = decoded.mimeType;
+          }
+        } catch {
+          // Ignore manifest decode error
+        }
+      }
+    } else if (provider === "audius") {
+      targetStreamUrl = `${AUDIUS_DISCOVERY_BASES[0]}/v1/tracks/${encodeURIComponent(id)}/stream?app_name=vesper`;
+      fallbackMime = "audio/mpeg";
+    } else if (provider === "deezer") {
+      const deezerTrack = await fetchJsonWithTimeout<{ preview?: string }>(
+        `https://api.deezer.com/track/${encodeURIComponent(id)}`,
+        4500,
+      );
+      if (deezerTrack?.preview && deezerTrack.preview.startsWith("https://")) {
+        targetStreamUrl = deezerTrack.preview;
+        fallbackMime = "audio/mpeg";
+      }
+    }
+
+    if (!targetStreamUrl) {
+      return res.status(404).json({ error: "Track audio stream unavailable" });
+    }
+
+    const ok = await streamUpstream(targetStreamUrl, req, res, fallbackMime);
+    if (!ok && !res.headersSent) {
+      return res.status(502).json({ error: "Unable to stream track audio" });
+    }
+  });
+
+  app.get("/api/music/resolve-youtube", async (req: Request, res: Response) => {
+    const rawQuery = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    if (!rawQuery) {
+      return res.status(400).json({ error: "Missing query" });
+    }
+    const query = `${rawQuery.slice(0, 120)} official audio`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8_000);
+    try {
+      const target = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&hl=en&gl=US`;
+      const upstream = await fetch(target, {
+        headers: {
+          "user-agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+          "accept-language": "en-US,en;q=0.9",
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!upstream.ok) {
+        return res.status(502).json({ error: "YouTube audio lookup failed" });
+      }
+      const html = await upstream.text();
+      const data = extractYtInitialDataJson(html);
+      const parsed = data ? extractYouTubeSearchFromData(data) : { channels: [], items: [] };
+      const best = parsed.items[0] || null;
+      return res.json({ videoId: best?.id || null, title: best?.title || null });
+    } catch {
+      clearTimeout(timer);
+      return res.status(502).json({ error: "YouTube audio lookup timed out" });
+    }
+  });
+
   app.post("/api/1v1/token", (_req: Request, res: Response) => {
     res.json({ token: null, handle: "Guest" });
   });
@@ -2370,17 +2909,19 @@ export function createApp() {
     }
 
     const mime = getMimeType(rel);
-    const cdnTarget = `${ASSETS_CDN_BASE}${rel}`;
-    const cdnOk = await streamUpstream(cdnTarget, req, res, mime);
-    if (cdnOk) return;
-
-    const repoOk = await streamUpstream(
+    const cdnMirrors = [
+      `${ASSETS_CDN_BASE}${rel}`,
+      `https://fastly.jsdelivr.net/gh/55gms/assets@613e64206592aeed6abb31dac727edbc99fd263e/misc/${rel}`,
+      `https://gcore.jsdelivr.net/gh/55gms/assets@613e64206592aeed6abb31dac727edbc99fd263e/misc/${rel}`,
+      `https://raw.githubusercontent.com/55gms/assets/613e64206592aeed6abb31dac727edbc99fd263e/misc/${rel}`,
       `${REPO_RAW_BASE}/misc/${rel}`,
-      req,
-      res,
-      mime,
-    );
-    if (!repoOk && !res.headersSent) next();
+    ];
+    for (const mirrorUrl of cdnMirrors) {
+      const ok = await streamUpstream(mirrorUrl, req, res, mime);
+      if (ok) return;
+      if (res.headersSent) return;
+    }
+    if (!res.headersSent) next();
   });
 
   app.use(

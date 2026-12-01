@@ -18,6 +18,7 @@ import {
   type BackdropSpeed,
   type BackdropStyle,
   type BackgroundSettings,
+  type PerformanceMode,
   type ProxySettings,
   type ProxyTransportMode,
   type SearchEngineId,
@@ -28,10 +29,14 @@ interface SettingsViewProps {
   use24Hour: boolean;
   backgroundSettings: BackgroundSettings;
   proxySettings: ProxySettings;
+  performanceMode: PerformanceMode;
+  isLowEndActive: boolean;
+  detectedLowEnd: boolean;
   onSaveName: (name: string) => void;
   onToggle24Hour: (val: boolean) => void;
   onUpdateBackground: (next: BackgroundSettings) => void;
   onUpdateProxy: (next: ProxySettings) => void;
+  onUpdatePerformanceMode: (mode: PerformanceMode) => void;
   onResetShortcuts: () => void;
 }
 
@@ -74,15 +79,25 @@ const SEARCH_ENGINES: { id: SearchEngineId; label: string }[] = [
   { id: 'bing', label: 'Bing' },
 ];
 
+const PERFORMANCE_OPTIONS: { id: PerformanceMode; label: string }[] = [
+  { id: 'auto', label: 'Auto (Recommended)' },
+  { id: 'lite', label: 'Low-End / Battery Saver' },
+  { id: 'standard', label: 'Full Effects' },
+];
+
 export function SettingsView({
   userName,
   use24Hour,
   backgroundSettings,
   proxySettings,
+  performanceMode,
+  isLowEndActive,
+  detectedLowEnd,
   onSaveName,
   onToggle24Hour,
   onUpdateBackground,
   onUpdateProxy,
+  onUpdatePerformanceMode,
   onResetShortcuts,
 }: SettingsViewProps) {
   const [nameInput, setNameInput] = useState(userName);
@@ -416,6 +431,32 @@ export function SettingsView({
                 {backgroundSettings.vignette ? 'On' : 'Off'}
               </button>
             </div>
+          </div>
+        </section>
+
+        {/* Device Performance & Crash Prevention */}
+        <section className="space-y-3.5 pt-5 border-t border-white/[0.08]">
+          <div>
+            <h2 className="text-base font-semibold text-white">
+              Device Performance &amp; Stability
+            </h2>
+            <p className="text-xs text-[#9e9bb8] mt-0.5">
+              {isLowEndActive
+                ? 'Low-memory mode is active: background game tabs auto-save and pause, heavy blur layers are disabled, and backdrop effects run lighter to prevent crashes.'
+                : detectedLowEnd
+                  ? 'Full visual effects forced on. Switch back to Auto or Low-End if games reload or crash.'
+                  : 'Standard mode active (keeps up to 2 game tabs resident). Switch to Low-End on older tablets, phones, or Chromebooks.'}
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-[#cbc7e3]">Performance Profile</p>
+            {renderSegmented(
+              PERFORMANCE_OPTIONS,
+              performanceMode,
+              onUpdatePerformanceMode,
+              'performance',
+            )}
           </div>
         </section>
 

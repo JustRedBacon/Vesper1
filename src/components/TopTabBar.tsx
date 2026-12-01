@@ -1,10 +1,12 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Bot,
   Clock,
   Gamepad2,
   Globe,
   Home,
+  Music,
   Plus,
   Settings,
   Star,
@@ -15,11 +17,13 @@ import {
 export interface WorkspaceTab {
   id: string;
   title: string;
-  kind: 'home' | 'games' | 'youtube' | 'favorites' | 'recent' | 'settings' | 'game' | 'proxy';
+  kind: 'home' | 'games' | 'music' | 'youtube' | 'ai' | 'proxy' | 'favorites' | 'recent' | 'settings' | 'game';
   gameSlug?: string;
   gameImage?: string;
   proxyUrl?: string;
   youtubeSeed?: string;
+  musicSeed?: string;
+  aiSeed?: string;
 }
 
 interface TopTabBarProps {
@@ -55,8 +59,12 @@ export function TopTabBar({
         return <Home className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
       case 'games':
         return <Gamepad2 className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
+      case 'music':
+        return <Music className="w-3.5 h-3.5 shrink-0 text-emerald-300/90" aria-hidden="true" />;
       case 'youtube':
         return <Youtube className="w-3.5 h-3.5 shrink-0 text-rose-300/90" aria-hidden="true" />;
+      case 'ai':
+        return <Bot className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-95" aria-hidden="true" />;
       case 'proxy':
         return <Globe className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
       case 'favorites':

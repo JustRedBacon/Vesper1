@@ -378,40 +378,56 @@ export function CharacterEmblem({
 interface CharacterThemeLayerProps {
   palette: BackdropPalette;
   subtle?: boolean;
+  lowEnd?: boolean;
 }
 
 export function CharacterThemeLayer({
   palette,
   subtle = false,
+  lowEnd = false,
 }: CharacterThemeLayerProps) {
   const isChar = isCharacterPalette(palette);
   const config = PALETTE_CONFIGS[palette];
 
+  if (!isChar || !config.character) return null;
+
+  if (lowEnd) {
+    return (
+      <div
+        className="pointer-events-none fixed right-3 sm:right-8 lg:right-14 bottom-16 sm:bottom-20 z-[1] select-none flex flex-col items-end transition-opacity duration-200"
+        style={{ opacity: subtle ? 0.12 : 0.85 }}
+        aria-hidden="true"
+      >
+        <div className="w-36 h-40 sm:w-52 sm:h-60 lg:w-64 lg:h-72">
+          <CharacterArtwork character={palette} className="w-full h-full" />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <AnimatePresence mode="wait">
-      {isChar && config.character && (
+      <motion.div
+        key={palette}
+        initial={{ opacity: 0, scale: 0.94, y: 18 }}
+        animate={{
+          opacity: subtle ? 0.16 : 0.88,
+          scale: 1,
+          y: 0,
+        }}
+        exit={{ opacity: 0, scale: 0.96, y: 10 }}
+        transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+        className="pointer-events-none fixed right-3 sm:right-8 lg:right-14 bottom-16 sm:bottom-20 z-[1] select-none flex flex-col items-end"
+        aria-hidden="true"
+      >
         <motion.div
-          key={palette}
-          initial={{ opacity: 0, scale: 0.94, y: 18 }}
-          animate={{
-            opacity: subtle ? 0.16 : 0.88,
-            scale: 1,
-            y: 0,
-          }}
-          exit={{ opacity: 0, scale: 0.96, y: 10 }}
-          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          className="pointer-events-none fixed right-3 sm:right-8 lg:right-14 bottom-16 sm:bottom-20 z-[1] select-none flex flex-col items-end"
-          aria-hidden="true"
+          animate={{ y: [0, -8, 0] }}
+          transition={{ duration: 5.5, repeat: Infinity, ease: 'easeInOut' }}
+          className="w-40 h-44 sm:w-56 sm:h-64 lg:w-72 lg:h-80 drop-shadow-[0_24px_48px_rgba(0,0,0,0.45)]"
         >
-          <motion.div
-            animate={{ y: [0, -8, 0] }}
-            transition={{ duration: 5.5, repeat: Infinity, ease: 'easeInOut' }}
-            className="w-40 h-44 sm:w-56 sm:h-64 lg:w-72 lg:h-80 drop-shadow-[0_24px_48px_rgba(0,0,0,0.45)]"
-          >
-            <CharacterArtwork character={palette} className="w-full h-full" />
-          </motion.div>
+          <CharacterArtwork character={palette} className="w-full h-full" />
         </motion.div>
-      )}
+      </motion.div>
     </AnimatePresence>
   );
 }

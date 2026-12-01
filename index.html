@@ -43,6 +43,19 @@
           root.style.setProperty('--vesper-dot-rgb', p.dot);
           root.style.setProperty('--vesper-glow-rgb', p.glow);
           root.style.setProperty('--vesper-accent', p.accent);
+
+          var perfMode = localStorage.getItem('vesper.performance.v1') || 'auto';
+          var isLite = perfMode === 'lite';
+          if (perfMode === 'auto') {
+            var nav = navigator;
+            var ua = nav.userAgent || '';
+            var isTouch = /(iPad|iPhone|iPod|Android|Mobile)/i.test(ua) || (nav.platform === 'MacIntel' && (nav.maxTouchPoints || 0) > 1);
+            var lowMem = typeof nav.deviceMemory === 'number' && nav.deviceMemory <= 4;
+            var lowCores = typeof nav.hardwareConcurrency === 'number' && nav.hardwareConcurrency > 0 && nav.hardwareConcurrency <= 4;
+            var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            isLite = isTouch || lowMem || lowCores || reduced;
+          }
+          if (isLite) root.classList.add('vesper-lite');
         } catch (_) {}
       })();
     </script>

@@ -29,6 +29,8 @@ const YT_SUBS_KEY = 'vesper.youtube.subs.v1';
 
 interface YouTubeBrowserViewProps {
   initialQueryOrUrl?: string;
+  isActive?: boolean;
+  suspendWhenInactive?: boolean;
   onOpenInProxy?: (url: string) => void;
 }
 
@@ -73,6 +75,8 @@ function isStoredChannel(item: unknown): item is YouTubeChannel {
 
 export function YouTubeBrowserView({
   initialQueryOrUrl = '',
+  isActive = true,
+  suspendWhenInactive = false,
   onOpenInProxy,
 }: YouTubeBrowserViewProps) {
   const playerIframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -868,16 +872,22 @@ export function YouTubeBrowserView({
               </div>
 
               <div className="relative aspect-video w-full bg-black">
-                <iframe
-                  key={`${activeVideo.id}-${useStandardDomain ? 'std' : 'nocookie'}`}
-                  ref={playerIframeRef}
-                  src={embedSrc}
-                  title={activeVideo.title}
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
-                  referrerPolicy="strict-origin-when-cross-origin"
-                  allowFullScreen
-                  className="w-full h-full border-0"
-                />
+                {!(suspendWhenInactive && !isActive) ? (
+                  <iframe
+                    key={`${activeVideo.id}-${useStandardDomain ? 'std' : 'nocookie'}`}
+                    ref={playerIframeRef}
+                    src={embedSrc}
+                    title={activeVideo.title}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    allowFullScreen
+                    className="w-full h-full border-0"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center text-xs text-[#9e9bb8]">
+                    Player paused while tab is in background
+                  </div>
+                )}
               </div>
 
               {/* Video & Channel Details + Subscribe Button */}
@@ -1047,7 +1057,7 @@ export function YouTubeBrowserView({
                 return (
                   <div
                     key={ch.id}
-                    className="flex items-center justify-between gap-4 p-4 rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.82)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.95)] backdrop-blur-xl transition-colors shadow-lg"
+                    className="flex items-center justify-between gap-4 p-4 rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.9)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.98)] transition-colors shadow-md"
                   >
                     <button
                       type="button"
@@ -1058,6 +1068,8 @@ export function YouTubeBrowserView({
                         <img
                           src={ch.avatar}
                           alt={ch.name}
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-12 h-12 rounded-full object-cover bg-white/[0.08] border border-white/[0.15] shrink-0"
                         />
@@ -1185,24 +1197,16 @@ export function YouTubeBrowserView({
             </h2>
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {displayedVideos.map((video, idx) => {
+            {displayedVideos.map((video) => {
               const isSaved = savedVideos.some((v) => v.id === video.id);
               const isCurrentlyPlaying = activeVideo?.id === video.id;
               return (
-                <motion.article
+                <article
                   key={video.id}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{
-                    duration: 0.22,
-                    delay: Math.min(idx, 16) * 0.018,
-                    ease: [0.16, 1, 0.3, 1],
-                  }}
-                  whileHover={{ y: -4 }}
-                  className={`group relative flex flex-col rounded-2xl border backdrop-blur-xl overflow-hidden transition-colors shadow-lg ${
+                  className={`group relative flex flex-col rounded-2xl border overflow-hidden transition-[transform,colors] duration-150 hover:-translate-y-0.5 shadow-md ${
                     isCurrentlyPlaying
-                      ? 'border-rose-300/45 bg-[rgb(var(--vesper-surface-rgb)/0.96)]'
-                      : 'border-white/[0.09] bg-[rgb(var(--vesper-surface-rgb)/0.8)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.95)] hover:border-white/[0.22]'
+                      ? 'border-rose-300/45 bg-[rgb(var(--vesper-surface-rgb)/0.98)]'
+                      : 'border-white/[0.09] bg-[rgb(var(--vesper-surface-rgb)/0.9)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.98)] hover:border-white/[0.22]'
                   }`}
                 >
                   <button
@@ -1216,11 +1220,12 @@ export function YouTubeBrowserView({
                           src={video.thumbnail}
                           alt={video.title}
                           loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           onError={() =>
                             setFailedThumbs((prev) => ({ ...prev, [video.id]: true }))
                           }
-                          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.05]"
+                          className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
                         />
                       ) : (
                         <div className="w-full h-full flex items-center justify-center">
@@ -1234,9 +1239,9 @@ export function YouTubeBrowserView({
                       />
                       <div
                         aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200"
+                        className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-150"
                       >
-                        <div className="w-11 h-11 rounded-full bg-white/95 text-[#141220] flex items-center justify-center shadow-xl">
+                        <div className="w-11 h-11 rounded-full bg-white/95 text-[#141220] flex items-center justify-center shadow-lg">
                           <Play className="w-4 h-4 fill-current ml-0.5" />
                         </div>
                       </div>
@@ -1279,8 +1284,7 @@ export function YouTubeBrowserView({
                     </div>
                   </div>
 
-                  <motion.button
-                    whileTap={{ scale: 0.85 }}
+                  <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1300,8 +1304,8 @@ export function YouTubeBrowserView({
                       className={`w-4 h-4 ${isSaved ? 'fill-current' : ''}`}
                       aria-hidden="true"
                     />
-                  </motion.button>
-                </motion.article>
+                  </button>
+                </article>
               );
             })}
           </div>

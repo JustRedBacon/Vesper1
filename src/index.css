@@ -61,4 +61,12 @@
       transition-duration: 0.01ms !important;
     }
   }
+
+  .vesper-lite [class*="backdrop-blur"] {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  .vesper-lite .vesper-heavy-blur {
+    display: none !important;
+  }
 }

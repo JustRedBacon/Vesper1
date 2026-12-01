@@ -1,17 +1,28 @@
 import React from 'react';
 import { motion } from 'motion/react';
 import {
+  Bot,
   Clock,
   Gamepad2,
   Globe,
   Home,
+  Music,
   Settings,
   Shuffle,
   Star,
   Youtube,
 } from 'lucide-react';
 
-export type DockSection = 'home' | 'games' | 'youtube' | 'proxy' | 'favorites' | 'recent' | 'settings';
+export type DockSection =
+  | 'home'
+  | 'games'
+  | 'music'
+  | 'youtube'
+  | 'ai'
+  | 'proxy'
+  | 'favorites'
+  | 'recent'
+  | 'settings';
 
 interface BottomDockProps {
   activeSection: DockSection;
@@ -37,9 +48,19 @@ export function BottomDock({
       icon: <Gamepad2 className="w-4 h-4 shrink-0" aria-hidden="true" />,
     },
     {
+      id: 'music',
+      label: 'Music',
+      icon: <Music className="w-4 h-4 shrink-0 text-emerald-300" aria-hidden="true" />,
+    },
+    {
       id: 'youtube',
       label: 'YouTube',
       icon: <Youtube className="w-4 h-4 shrink-0 text-rose-300" aria-hidden="true" />,
+    },
+    {
+      id: 'ai',
+      label: 'AI',
+      icon: <Bot className="w-4 h-4 shrink-0 text-[var(--vesper-accent)]" aria-hidden="true" />,
     },
     {
       id: 'proxy',
@@ -92,7 +113,7 @@ export function BottomDock({
         {/* Main floating frosted-glass dock */}
         <nav
           aria-label="Workspace dock"
-          className="flex items-center gap-0.5 sm:gap-1.5 px-2 sm:px-3.5 h-11 sm:h-12 rounded-full bg-[rgb(var(--vesper-surface-rgb)/0.86)] border border-white/[0.12] backdrop-blur-2xl shadow-2xl overflow-x-auto no-scrollbar"
+          className="flex items-center gap-0.5 sm:gap-1 px-2 sm:px-3 h-11 sm:h-12 rounded-full bg-[rgb(var(--vesper-surface-rgb)/0.86)] border border-white/[0.12] backdrop-blur-2xl shadow-2xl overflow-x-auto no-scrollbar"
         >
           {navItems.map((item) => {
             const active = activeSection === item.id;
@@ -103,7 +124,7 @@ export function BottomDock({
                 whileTap={{ scale: 0.95 }}
                 type="button"
                 onClick={() => onOpenSection(item.id)}
-                className={`relative flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-full text-xs sm:text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`relative flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-full text-xs sm:text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active ? 'text-white' : 'text-[#cbc7e3] hover:text-white'
                 }`}
               >

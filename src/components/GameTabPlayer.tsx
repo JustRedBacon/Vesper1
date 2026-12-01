@@ -16,6 +16,8 @@ import type { GameItem } from '../types/game';
 interface GameTabPlayerProps {
   game: GameItem;
   isActive: boolean;
+  isResident?: boolean;
+  lowEnd?: boolean;
   isFavorite: boolean;
   isPinned: boolean;
   onToggleFavorite: (slug: string) => void;
@@ -26,6 +28,8 @@ interface GameTabPlayerProps {
 export function GameTabPlayer({
   game,
   isActive,
+  isResident = true,
+  lowEnd = false,
   isFavorite,
   isPinned,
   onToggleFavorite,
@@ -38,23 +42,74 @@ export function GameTabPlayer({
   const [showBypass, setShowBypass] = useState(false);
   const [imgErr, setImgErr] = useState(false);
   const [saveFlushed, setSaveFlushed] = useState(false);
+  const [iframeMounted, setIframeMounted] = useState(true);
+  const [resumedSession, setResumedSession] = useState(false);
+  const [loadProgress, setLoadProgress] = useState(12);
+  const [dismissedHeavyTip, setDismissedHeavyTip] = useState(false);
+
+  const isHeavyWebglGame =
+    game.slug.includes('brotato') ||
+    game.slug.includes('hollow-knight') ||
+    game.slug.includes('ultrakill') ||
+    game.slug.includes('fnaf') ||
+    game.slug.includes('balatro');
 
   useEffect(() => {
+    if (!iframeMounted) return;
     setLoading(true);
     setShowBypass(false);
     setImgErr(false);
+    setLoadProgress(12);
+    const progressTimer = window.setInterval(() => {
+      setLoadProgress((prev) => {
+        if (prev >= 92) return prev;
+        const step = prev < 45 ? 11 : prev < 75 ? 6 : 2;
+        return Math.min(92, prev + step);
+      });
+    }, 180);
     const bypassTimer = window.setTimeout(() => setShowBypass(true), 3200);
     const maxTimer = window.setTimeout(() => setLoading(false), 7000);
     return () => {
+      window.clearInterval(progressTimer);
       window.clearTimeout(bypassTimer);
       window.clearTimeout(maxTimer);
     };
-  }, [game.slug, reloadNonce]);
+  }, [game.slug, reloadNonce, iframeMounted]);
+
+  // Suspend background WebGL/WASM iframe when evicted from resident pool to prevent OOM crashes
+  useEffect(() => {
+    if (game.isExternal) return;
+    if (!isResident && iframeMounted) {
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'vesper-flush-save' },
+          window.location.origin,
+        );
+      } catch {
+        // Ignore cross-frame timing
+      }
+      const disposeTimer = window.setTimeout(() => {
+        if (iframeRef.current) {
+          try {
+            iframeRef.current.src = 'about:blank';
+          } catch {
+            // Ignore
+          }
+        }
+        setIframeMounted(false);
+      }, 280);
+      return () => window.clearTimeout(disposeTimer);
+    }
+    if (isResident && isActive && !iframeMounted) {
+      setResumedSession(true);
+      setIframeMounted(true);
+    }
+  }, [isResident, isActive, iframeMounted, game.isExternal]);
 
   useEffect(() => {
-    if (isActive && !loading) {
+    if (isActive && !loading && iframeMounted) {
       iframeRef.current?.focus();
-    } else if (!isActive && !loading && !game.isExternal) {
+    } else if (!isActive && !loading && iframeMounted && !game.isExternal) {
       try {
         iframeRef.current?.contentWindow?.postMessage(
           { type: 'vesper-flush-save' },
@@ -64,7 +119,7 @@ export function GameTabPlayer({
         // Ignore cross-frame timing
       }
     }
-  }, [isActive, loading, game.isExternal]);
+  }, [isActive, loading, iframeMounted, game.isExternal]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -110,7 +165,7 @@ export function GameTabPlayer({
   };
 
   const handleClose = () => {
-    if (!game.isExternal) {
+    if (!game.isExternal && iframeMounted) {
       try {
         iframeRef.current?.contentWindow?.postMessage(
           { type: 'vesper-flush-save' },
@@ -120,7 +175,16 @@ export function GameTabPlayer({
         // Ignore
       }
     }
-    window.setTimeout(onCloseTab, 80);
+    window.setTimeout(() => {
+      if (iframeRef.current) {
+        try {
+          iframeRef.current.src = 'about:blank';
+        } catch {
+          // Ignore
+        }
+      }
+      onCloseTab();
+    }, 100);
   };
 
   return (
@@ -243,6 +307,22 @@ export function GameTabPlayer({
         </div>
       </div>
 
+      {lowEnd && isHeavyWebglGame && !dismissedHeavyTip && !game.isExternal && (
+        <div className="mb-2 flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-amber-300/25 bg-amber-500/10 text-xs text-amber-100">
+          <span>
+            Large 100 MB+ WebGL games can hit iPad/tablet Safari memory limits. Keep extra browser tabs closed for best stability.
+          </span>
+          <button
+            type="button"
+            onClick={() => setDismissedHeavyTip(true)}
+            aria-label="Dismiss tip"
+            className="text-amber-200/80 hover:text-white cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
       {/* Play Viewport */}
       <div className="relative flex-1 min-h-[380px] rounded-2xl overflow-hidden border border-white/[0.12] bg-black shadow-2xl">
         {game.isExternal ? (
@@ -280,13 +360,14 @@ export function GameTabPlayer({
                       'radial-gradient(circle at 55% 35%, var(--vesper-bg-top) 0%, var(--vesper-bg-mid) 55%, var(--vesper-bg-deep) 100%)',
                   }}
                 >
-                  {!imgErr && (
+                  {!lowEnd && !imgErr && (
                     <img
                       src={game.image}
                       alt=""
                       aria-hidden="true"
+                      decoding="async"
                       referrerPolicy="no-referrer"
-                      className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-22 blur-3xl scale-110"
+                      className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-22 blur-3xl scale-110 vesper-heavy-blur"
                     />
                   )}
 
@@ -295,13 +376,14 @@ export function GameTabPlayer({
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.96 }}
                     transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-                    className="relative w-full max-w-[340px] rounded-2xl border border-white/[0.14] bg-[rgb(var(--vesper-surface-rgb)/0.9)] backdrop-blur-2xl p-6 shadow-2xl flex flex-col items-center"
+                    className="relative w-full max-w-[340px] rounded-2xl border border-white/[0.14] bg-[rgb(var(--vesper-surface-rgb)/0.92)] backdrop-blur-2xl p-6 shadow-2xl flex flex-col items-center"
                   >
                     <div className="w-28 h-28 rounded-2xl overflow-hidden bg-white/[0.08] border border-white/[0.18] mb-4 flex items-center justify-center shadow-xl">
                       {!imgErr ? (
                         <img
                           src={game.image}
                           alt={`${game.name} cover`}
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           onError={() => setImgErr(true)}
                           className="w-full h-full object-cover"
@@ -314,18 +396,32 @@ export function GameTabPlayer({
                       {game.name}
                     </p>
                     <p className="text-xs text-[#a5a1c0] mb-4">
-                      {game.author} <span aria-hidden="true">·</span> Loading game...
+                      {game.author} <span aria-hidden="true">·</span>{' '}
+                      {resumedSession ? 'Resuming saved session...' : 'Loading game...'}
                     </p>
-                    <div className="w-full h-1.5 rounded-full bg-white/[0.1] overflow-hidden">
-                      <motion.div
-                        className="h-full w-1/2 rounded-full"
-                        style={{
-                          background:
-                            'linear-gradient(90deg, transparent, var(--vesper-accent), rgba(255,255,255,0.9), var(--vesper-accent), transparent)',
-                        }}
-                        animate={{ x: ['-110%', '220%'] }}
-                        transition={{ duration: 1.1, repeat: Infinity, ease: [0.4, 0, 0.2, 1] }}
-                      />
+                    <div className="w-full space-y-2">
+                      <div
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={loadProgress}
+                        aria-label={`Loading ${game.name}`}
+                        className="w-full h-2 rounded-full bg-white/[0.13] border border-white/[0.08] overflow-hidden"
+                      >
+                        <div
+                          className="h-full rounded-full transition-[width] duration-200 ease-out"
+                          style={{
+                            width: `${loadProgress}%`,
+                            background:
+                              'linear-gradient(90deg, var(--vesper-accent), rgba(255,255,255,0.92))',
+                            boxShadow: '0 0 12px rgb(var(--vesper-glow-rgb) / 0.55)',
+                          }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] text-[#9e9bb8] tabular-nums">
+                        <span>{loadProgress}%</span>
+                        <span>{loadProgress >= 92 ? 'Starting engine...' : 'Preparing game...'}</span>
+                      </div>
                     </div>
                     {showBypass && (
                       <button
@@ -340,19 +436,22 @@ export function GameTabPlayer({
                 </motion.div>
               )}
             </AnimatePresence>
-            <iframe
-              key={`${game.slug}-${reloadNonce}`}
-              ref={iframeRef}
-              src={game.playUrl}
-              title={game.name}
-              allow="fullscreen; autoplay; gamepad; clipboard-read; clipboard-write"
-              allowFullScreen
-              onLoad={() => {
-                setLoading(false);
-                if (isActive) iframeRef.current?.focus();
-              }}
-              className="w-full h-full border-0 bg-black"
-            />
+            {iframeMounted && (
+              <iframe
+                key={`${game.slug}-${reloadNonce}`}
+                ref={iframeRef}
+                src={game.playUrl}
+                title={game.name}
+                allow="fullscreen; autoplay; gamepad; clipboard-read; clipboard-write"
+                allowFullScreen
+                onLoad={() => {
+                  setLoadProgress(100);
+                  setLoading(false);
+                  if (isActive) iframeRef.current?.focus();
+                }}
+                className="w-full h-full border-0 bg-black"
+              />
+            )}
           </>
         )}
       </div>

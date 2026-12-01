@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { HalftoneWaveCanvas } from './components/HalftoneWaveCanvas';
 import { CharacterThemeLayer } from './components/CharacterThemeLayer';
-import { LoadingScreen } from './components/LoadingScreen';
+import { LoadingScreen, type SplashPhase } from './components/LoadingScreen';
 import { TopTabBar, type WorkspaceTab } from './components/TopTabBar';
 import { BottomDock, type DockSection } from './components/BottomDock';
 import { HomeStage } from './components/HomeStage';
@@ -10,16 +10,24 @@ import { GamesBrowserView } from './components/GamesBrowserView';
 import { GameTabPlayer } from './components/GameTabPlayer';
 import { ProxyBrowserView } from './components/ProxyBrowserView';
 import { YouTubeBrowserView } from './components/YouTubeBrowserView';
+import { MusicBrowserView } from './components/MusicBrowserView';
+import { AIBrowserView } from './components/AIBrowserView';
 import { SettingsView } from './components/SettingsView';
 import { WelcomeModal } from './components/WelcomeModal';
 import { resolveInputToUrl } from './lib/epoxyProxy';
 import { requestPersistentGameStorage } from './lib/gameSaves';
+import {
+  applyPerformanceClass,
+  resolvePerformanceProfile,
+} from './lib/devicePerformance';
 import type { GameCategory, GameItem, GamesApiResponse } from './types/game';
 import {
   applyThemePalette,
   DEFAULT_BACKGROUND_SETTINGS,
+  DEFAULT_PERFORMANCE_MODE,
   DEFAULT_PROXY_SETTINGS,
   type BackgroundSettings,
+  type PerformanceMode,
   type ProxySettings,
 } from './types/preferences';
 
@@ -32,6 +40,7 @@ const CLOCK_24H_KEY = 'quasar.arcade.clock24h.v1';
 const WAVE_ANIM_KEY = 'quasar.arcade.waveAnim.v1';
 const BG_SETTINGS_KEY = 'vesper.background.v1';
 const PROXY_SETTINGS_KEY = 'vesper.proxy.v1';
+const PERF_MODE_KEY = 'vesper.performance.v1';
 
 const DEFAULT_PINS = ['slope', '2048', 'retro-bowl', 'monkey-mart', 'polytrack'];
 const DEFAULT_TABS: WorkspaceTab[] = [{ id: 'home-1', title: 'New tab', kind: 'home' }];
@@ -70,11 +79,15 @@ export default function App() {
   const [categories, setCategories] = useState<{ name: GameCategory; count: number }[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [minSplashDone, setMinSplashDone] = useState(() => {
+  const [splashPhase, setSplashPhase] = useState<SplashPhase>(() => {
     const hasQueryGame = new URLSearchParams(window.location.search).has('game');
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    return hasQueryGame || reduced;
+    return hasQueryGame || reduced ? 'done' : 'loading';
   });
+  const [minSplashTimeElapsed, setMinSplashTimeElapsed] = useState(
+    () => splashPhase === 'done',
+  );
+  const [splashProgress, setSplashProgress] = useState(14);
 
   const [tabs, setTabs] = useState<WorkspaceTab[]>(DEFAULT_TABS);
   const [activeTabId, setActiveTabId] = useState<string>(DEFAULT_TABS[0].id);
@@ -129,11 +142,41 @@ export default function App() {
     }
     return DEFAULT_PROXY_SETTINGS;
   });
+  const [performanceMode, setPerformanceMode] = useState<PerformanceMode>(() => {
+    try {
+      const saved = localStorage.getItem(PERF_MODE_KEY);
+      if (saved === 'auto' || saved === 'lite' || saved === 'standard') {
+        return saved;
+      }
+    } catch {
+      // Use default
+    }
+    return DEFAULT_PERFORMANCE_MODE;
+  });
 
-  // Sync theme CSS variables immediately with active palette
+  const perfProfile = useMemo(
+    () => resolvePerformanceProfile(performanceMode),
+    [performanceMode],
+  );
+  const [gameAccessOrder, setGameAccessOrder] = useState<string[]>([]);
+
+  // Sync theme CSS variables & performance class immediately
   useEffect(() => {
     applyThemePalette(backgroundSettings.palette);
   }, [backgroundSettings.palette]);
+
+  useEffect(() => {
+    applyPerformanceClass(perfProfile.isLowEnd);
+  }, [perfProfile.isLowEnd]);
+
+  // Keep LRU list of recently focused game tabs to cap simultaneous WebGL/WASM RAM usage
+  useEffect(() => {
+    if (!activeTabId.startsWith('game-')) return;
+    setGameAccessOrder((prev) => [
+      activeTabId,
+      ...prev.filter((id) => id !== activeTabId),
+    ]);
+  }, [activeTabId]);
 
   // Ensure refreshes always start cleanly with zero stale clumped tabs & durable game storage
   useEffect(() => {
@@ -147,10 +190,40 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (minSplashDone) return;
-    const t = window.setTimeout(() => setMinSplashDone(true), 600);
-    return () => window.clearTimeout(t);
-  }, [minSplashDone]);
+    if (splashPhase !== 'loading') return;
+    const minTimer = window.setTimeout(() => {
+      setMinSplashTimeElapsed(true);
+    }, 2000);
+    const progTimer = window.setInterval(() => {
+      setSplashProgress((prev) => {
+        if (prev >= 90) return prev;
+        const step = prev < 45 ? 10 : prev < 75 ? 5 : 2;
+        return Math.min(90, prev + step);
+      });
+    }, 150);
+    return () => {
+      window.clearTimeout(minTimer);
+      window.clearInterval(progTimer);
+    };
+  }, [splashPhase]);
+
+  useEffect(() => {
+    if (splashPhase !== 'loading') return;
+    if (!minSplashTimeElapsed || loading) return;
+    setSplashProgress(100);
+    const zoomDelay = window.setTimeout(() => {
+      setSplashPhase('zooming');
+    }, 180);
+    return () => window.clearTimeout(zoomDelay);
+  }, [splashPhase, minSplashTimeElapsed, loading]);
+
+  useEffect(() => {
+    if (splashPhase !== 'zooming') return;
+    const doneTimer = window.setTimeout(() => {
+      setSplashPhase('done');
+    }, 880);
+    return () => window.clearTimeout(doneTimer);
+  }, [splashPhase]);
 
   const fetchCatalog = useCallback(async () => {
     setLoading(true);
@@ -324,6 +397,44 @@ export default function App() {
     setActiveTabId(tabId);
   }, []);
 
+  const openMusicTab = useCallback((seed = '') => {
+    const trimmed = seed.trim();
+    const tabId = 'section-music';
+    setTabs((prev) => {
+      const existing = prev.find((t) => t.id === tabId);
+      if (existing) {
+        if (!trimmed) return prev;
+        return prev.map((t) =>
+          t.id === tabId ? { ...t, musicSeed: trimmed } : t,
+        );
+      }
+      return [
+        ...prev,
+        { id: tabId, title: 'Music', kind: 'music', musicSeed: trimmed },
+      ];
+    });
+    setActiveTabId(tabId);
+  }, []);
+
+  const openAITab = useCallback((seed = '') => {
+    const trimmed = seed.trim();
+    const tabId = 'section-ai';
+    setTabs((prev) => {
+      const existing = prev.find((t) => t.id === tabId);
+      if (existing) {
+        if (!trimmed) return prev;
+        return prev.map((t) =>
+          t.id === tabId ? { ...t, aiSeed: trimmed } : t,
+        );
+      }
+      return [
+        ...prev,
+        { id: tabId, title: 'Vesper AI', kind: 'ai', aiSeed: trimmed },
+      ];
+    });
+    setActiveTabId(tabId);
+  }, []);
+
   const openSectionTab = useCallback(
     (section: Exclude<DockSection, 'home'>, searchSeed = '') => {
       if (section === 'proxy') {
@@ -334,7 +445,15 @@ export default function App() {
         openYouTubeTab(searchSeed);
         return;
       }
-      const titleMap: Record<Exclude<DockSection, 'home' | 'proxy' | 'youtube'>, string> = {
+      if (section === 'music') {
+        openMusicTab(searchSeed);
+        return;
+      }
+      if (section === 'ai') {
+        openAITab(searchSeed);
+        return;
+      }
+      const titleMap: Record<Exclude<DockSection, 'home' | 'proxy' | 'youtube' | 'music' | 'ai'>, string> = {
         games: 'Games',
         favorites: 'Favorites',
         recent: 'History',
@@ -350,7 +469,7 @@ export default function App() {
       });
       setActiveTabId(tabId);
     },
-    [openProxyTab, openYouTubeTab],
+    [openProxyTab, openYouTubeTab, openMusicTab, openAITab],
   );
 
   const openNewHomeTab = useCallback(() => {
@@ -366,6 +485,7 @@ export default function App() {
 
   const closeTab = useCallback(
     (id: string) => {
+      setGameAccessOrder((prev) => prev.filter((gid) => gid !== id));
       setTabs((prev) => {
         if (prev.length <= 1) return prev;
         const idx = prev.findIndex((t) => t.id === id);
@@ -381,6 +501,7 @@ export default function App() {
   );
 
   const closeOtherTabs = useCallback(() => {
+    setGameAccessOrder([]);
     setTabs(DEFAULT_TABS);
     setActiveTabId(DEFAULT_TABS[0].id);
   }, []);
@@ -424,6 +545,21 @@ export default function App() {
     [tabs],
   );
 
+  const openMusicTabItem = useMemo(
+    () => tabs.find((t) => t.kind === 'music') || null,
+    [tabs],
+  );
+
+  const openAITabItem = useMemo(
+    () => tabs.find((t) => t.kind === 'ai') || null,
+    [tabs],
+  );
+
+  const residentGameTabIds = useMemo(
+    () => new Set(gameAccessOrder.slice(0, perfProfile.maxResidentGameTabs)),
+    [gameAccessOrder, perfProfile.maxResidentGameTabs],
+  );
+
   const updateProxyTabInfo = useCallback(
     (id: string, title: string, proxyUrl: string) => {
       setTabs((prev) =>
@@ -435,7 +571,9 @@ export default function App() {
 
   const activeDockSection: DockSection =
     activeTab?.kind === 'games' ||
+    activeTab?.kind === 'music' ||
     activeTab?.kind === 'youtube' ||
+    activeTab?.kind === 'ai' ||
     activeTab?.kind === 'proxy' ||
     activeTab?.kind === 'favorites' ||
     activeTab?.kind === 'recent' ||
@@ -443,7 +581,7 @@ export default function App() {
       ? activeTab.kind
       : 'home';
 
-  const showLoadingScreen = !minSplashDone || (loading && games.length === 0);
+  const showLoadingScreen = splashPhase !== 'done' || (loading && games.length === 0);
 
   return (
     <MotionConfig reducedMotion="user">
@@ -451,17 +589,24 @@ export default function App() {
         <HalftoneWaveCanvas
           settings={backgroundSettings}
           subtle={activeTab?.kind !== 'home' && activeTab?.kind !== 'settings'}
+          lowEnd={perfProfile.isLowEnd}
+          maxDpr={perfProfile.maxCanvasDpr}
+          fpsCap={perfProfile.canvasFpsCap}
         />
         <CharacterThemeLayer
           palette={backgroundSettings.palette}
           subtle={activeTab?.kind !== 'home' && activeTab?.kind !== 'settings'}
+          lowEnd={perfProfile.isLowEnd}
         />
 
         {/* Clean Vesper Loading Screen */}
         <LoadingScreen
           visible={showLoadingScreen}
+          phase={splashPhase === 'done' ? 'loading' : splashPhase}
+          progress={splashProgress}
           palette={backgroundSettings.palette}
-          statusText={loading ? 'Loading game library...' : 'Starting Vesper...'}
+          lowEnd={perfProfile.isLowEnd}
+          statusText={loading ? 'Loading game library...' : 'Ready'}
         />
 
         {/* Browser-Style Top Tab Bar */}
@@ -494,6 +639,8 @@ export default function App() {
                   onLaunchGame={launchGameTab}
                   onSearchInCatalog={(q) => openSectionTab('games', q)}
                   onOpenYouTube={(input) => openYouTubeTab(input)}
+                  onOpenMusic={(input) => openMusicTab(input)}
+                  onOpenAI={(input) => openAITab(input)}
                   onOpenProxy={(input) => openProxyTab(input)}
                   onAddPin={addPin}
                   onRemovePin={removePin}
@@ -519,6 +666,7 @@ export default function App() {
                   favoriteSet={favoriteSet}
                   recentOrderMap={recentOrderMap}
                   initialQuery={activeTab.kind === 'games' ? catalogSearchSeed : ''}
+                  lowEnd={perfProfile.isLowEnd}
                   loading={loading}
                   error={error}
                   onRetry={fetchCatalog}
@@ -541,6 +689,9 @@ export default function App() {
                   use24Hour={use24Hour}
                   backgroundSettings={backgroundSettings}
                   proxySettings={proxySettings}
+                  performanceMode={performanceMode}
+                  isLowEndActive={perfProfile.isLowEnd}
+                  detectedLowEnd={perfProfile.detectedLowEnd}
                   onSaveName={(name) => {
                     setUserName(name);
                     localStorage.setItem(NAME_KEY, name);
@@ -565,6 +716,14 @@ export default function App() {
                       // Ignore storage quota errors
                     }
                   }}
+                  onUpdatePerformanceMode={(mode) => {
+                    setPerformanceMode(mode);
+                    try {
+                      localStorage.setItem(PERF_MODE_KEY, mode);
+                    } catch {
+                      // Ignore storage quota errors
+                    }
+                  }}
                   onResetShortcuts={() => {
                     setPinnedSlugs(DEFAULT_PINS);
                     writeStringArray(PINS_KEY, DEFAULT_PINS);
@@ -574,37 +733,66 @@ export default function App() {
             )}
           </AnimatePresence>
 
-          {/* Keep open game tabs mounted so switching tabs preserves game state */}
-          {openGameTabs.map(({ tab, game }) => (
-            <GameTabPlayer
-              key={tab.id}
-              game={game}
-              isActive={activeTab?.id === tab.id}
-              isFavorite={favoriteSet.has(game.slug)}
-              isPinned={pinnedSet.has(game.slug)}
-              onToggleFavorite={toggleFavorite}
-              onTogglePin={togglePin}
-              onCloseTab={() => closeTab(tab.id)}
-            />
-          ))}
+          {/* Keep recently active game tabs resident (1 on low-end, 2 on standard) and suspend older background tabs to prevent OOM crashes */}
+          {openGameTabs.map(({ tab, game }) => {
+            const isTabActive = activeTab?.id === tab.id;
+            const isTabResident = isTabActive || residentGameTabIds.has(tab.id);
+            return (
+              <GameTabPlayer
+                key={tab.id}
+                game={game}
+                isActive={isTabActive}
+                isResident={isTabResident}
+                lowEnd={perfProfile.isLowEnd}
+                isFavorite={favoriteSet.has(game.slug)}
+                isPinned={pinnedSet.has(game.slug)}
+                onToggleFavorite={toggleFavorite}
+                onTogglePin={togglePin}
+                onCloseTab={() => closeTab(tab.id)}
+              />
+            );
+          })}
 
-          {/* Keep open YouTube tab mounted so switching tabs keeps playback alive */}
+          {/* Keep open Music tab mounted so songs keep playing across tabs */}
+          {openMusicTabItem && (
+            <div className={activeTab?.id === openMusicTabItem.id ? 'block' : 'hidden'}>
+              <MusicBrowserView
+                initialQuery={openMusicTabItem.musicSeed || ''}
+                lowEnd={perfProfile.isLowEnd}
+              />
+            </div>
+          )}
+
+          {/* Keep open AI chat tab mounted so conversation stays intact */}
+          {openAITabItem && (
+            <div className={activeTab?.id === openAITabItem.id ? 'block' : 'hidden'}>
+              <AIBrowserView
+                initialPrompt={openAITabItem.aiSeed || ''}
+                lowEnd={perfProfile.isLowEnd}
+              />
+            </div>
+          )}
+
+          {/* Keep open YouTube tab mounted; pause heavy iframe player in background on low-end */}
           {openYouTubeTabItem && (
             <div className={activeTab?.id === openYouTubeTabItem.id ? 'block' : 'hidden'}>
               <YouTubeBrowserView
                 initialQueryOrUrl={openYouTubeTabItem.youtubeSeed || ''}
+                isActive={activeTab?.id === openYouTubeTabItem.id}
+                suspendWhenInactive={perfProfile.suspendInactiveMediaTabs}
                 onOpenInProxy={(url) => openProxyTab(url)}
               />
             </div>
           )}
 
-          {/* Keep open proxy tabs mounted so switching tabs preserves page state */}
+          {/* Keep open proxy tabs mounted; suspend inactive proxy iframes on low-end */}
           {openProxyTabs.map((tab) => (
             <ProxyBrowserView
               key={tab.id}
               tabId={tab.id}
               initialUrl={tab.proxyUrl}
               isActive={activeTab?.id === tab.id}
+              suspendWhenInactive={perfProfile.suspendInactiveMediaTabs}
               proxySettings={proxySettings}
               onUpdateTabInfo={(title, url) => updateProxyTabInfo(tab.id, title, url)}
               onOpenSettings={() => openSectionTab('settings')}

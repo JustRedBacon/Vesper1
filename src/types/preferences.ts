@@ -207,3 +207,7 @@ export const DEFAULT_PROXY_SETTINGS: ProxySettings = {
   wispUrl: '',
   searchEngine: 'duckduckgo',
 };
+
+export type PerformanceMode = 'auto' | 'lite' | 'standard';
+export const DEFAULT_PERFORMANCE_MODE: PerformanceMode = 'auto';
+

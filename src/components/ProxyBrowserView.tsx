@@ -26,6 +26,7 @@ interface ProxyBrowserViewProps {
   tabId: string;
   initialUrl?: string;
   isActive: boolean;
+  suspendWhenInactive?: boolean;
   proxySettings: ProxySettings;
   onUpdateTabInfo: (title: string, url: string) => void;
   onOpenSettings: () => void;
@@ -45,6 +46,7 @@ export function ProxyBrowserView({
   tabId,
   initialUrl = '',
   isActive,
+  suspendWhenInactive = false,
   proxySettings,
   onUpdateTabInfo,
   onOpenSettings,
@@ -116,6 +118,26 @@ export function ProxyBrowserView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabId]);
+
+  useEffect(() => {
+    if (!suspendWhenInactive || !currentUrl) return;
+    if (!isActive && pageState) {
+      const t = window.setTimeout(() => {
+        if (iframeRef.current) {
+          try {
+            iframeRef.current.src = 'about:blank';
+          } catch {
+            // Ignore
+          }
+        }
+        setPageState(null);
+      }, 300);
+      return () => window.clearTimeout(t);
+    }
+    if (isActive && !pageState && !loading && !errorMsg) {
+      void performLoad(currentUrl);
+    }
+  }, [suspendWhenInactive, isActive, currentUrl, pageState, loading, errorMsg, performLoad]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -303,7 +325,16 @@ export function ProxyBrowserView({
             </button>
             <button
               type="button"
-              onClick={onCloseTab}
+              onClick={() => {
+                if (iframeRef.current) {
+                  try {
+                    iframeRef.current.src = 'about:blank';
+                  } catch {
+                    // Ignore
+                  }
+                }
+                onCloseTab();
+              }}
               aria-label="Close proxy tab"
               title="Close tab"
               className="w-8 h-8 rounded-lg flex items-center justify-center text-[#b4b0cd] hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowRight, Gamepad2, Globe, Play, Plus, Search, X, Youtube } from 'lucide-react';
+import { ArrowRight, Bot, Gamepad2, Globe, Music, Play, Plus, Search, X, Youtube } from 'lucide-react';
 import { looksLikeUrl } from '../lib/epoxyProxy';
 import { searchGames } from '../lib/gameSearch';
 import { extractYouTubeVideoId } from '../types/youtube';
@@ -15,6 +15,8 @@ interface HomeStageProps {
   onLaunchGame: (game: GameItem) => void;
   onSearchInCatalog: (query: string) => void;
   onOpenYouTube: (queryOrUrl?: string) => void;
+  onOpenMusic?: (query?: string) => void;
+  onOpenAI?: (prompt?: string) => void;
   onOpenProxy: (urlOrQuery?: string) => void;
   onAddPin: (slug: string) => void;
   onRemovePin: (slug: string) => void;
@@ -45,6 +47,8 @@ export function HomeStage({
   onLaunchGame,
   onSearchInCatalog,
   onOpenYouTube,
+  onOpenMusic,
+  onOpenAI,
   onOpenProxy,
   onAddPin,
   onRemovePin,
@@ -289,6 +293,7 @@ export function HomeStage({
                       <img
                         src={game.image}
                         alt=""
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-9 h-9 rounded-lg object-cover bg-white/[0.06] shrink-0"
                       />
@@ -318,6 +323,34 @@ export function HomeStage({
 
                   {!looksLikeUrl(query.trim()) && (
                     <>
+                      {onOpenAI && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            onOpenAI(query.trim());
+                            setQuery('');
+                          }}
+                          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#e0d8ef] hover:text-white hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
+                        >
+                          <Bot className="w-3.5 h-3.5 text-[var(--vesper-accent)]" aria-hidden="true" />
+                          <span>Ask Vesper AI: &ldquo;{query.trim()}&rdquo;</span>
+                        </button>
+                      )}
+                      {onOpenMusic && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            onOpenMusic(query.trim());
+                            setQuery('');
+                          }}
+                          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#e0d8ef] hover:text-white hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
+                        >
+                          <Music className="w-3.5 h-3.5 text-emerald-300" aria-hidden="true" />
+                          <span>Search Music for &ldquo;{query.trim()}&rdquo;</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onMouseDown={(e) => {
@@ -366,13 +399,14 @@ export function HomeStage({
                 transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                 type="button"
                 onClick={() => onLaunchGame(game)}
-                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[rgb(var(--vesper-surface-rgb)/0.82)] border border-white/[0.14] hover:border-white/35 backdrop-blur-xl p-1 flex items-center justify-center overflow-hidden transition-colors cursor-pointer shadow-xl"
+                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[rgb(var(--vesper-surface-rgb)/0.9)] border border-white/[0.14] hover:border-white/35 p-1 flex items-center justify-center overflow-hidden transition-colors cursor-pointer shadow-xl"
                 aria-label={`Launch ${game.name}`}
               >
                 {!failedImages[game.slug] ? (
                   <img
                     src={game.image}
                     alt={game.name}
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={() =>
                       setFailedImages((prev) => ({ ...prev, [game.slug]: true }))
@@ -444,11 +478,12 @@ export function HomeStage({
                   whileTap={{ scale: 0.97 }}
                   type="button"
                   onClick={() => onLaunchGame(game)}
-                  className="group flex items-center gap-2.5 p-2 rounded-xl bg-[rgb(var(--vesper-surface-rgb)/0.72)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.9)] border border-white/[0.1] hover:border-white/25 backdrop-blur-xl text-left transition-colors cursor-pointer"
+                  className="group flex items-center gap-2.5 p-2 rounded-xl bg-[rgb(var(--vesper-surface-rgb)/0.88)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.96)] border border-white/[0.1] hover:border-white/25 text-left transition-colors cursor-pointer"
                 >
                   <img
                     src={game.image}
                     alt=""
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="w-9 h-9 rounded-lg object-cover bg-white/[0.06] shrink-0"
                   />
@@ -528,6 +563,8 @@ export function HomeStage({
                     <img
                       src={game.image}
                       alt=""
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-9 h-9 rounded-lg object-cover shrink-0 bg-white/[0.06]"
                     />

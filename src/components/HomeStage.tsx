@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Gamepad2, Globe, Plus, Search, X } from 'lucide-react';
+import { ArrowRight, Gamepad2, Globe, Play, Plus, Search, X } from 'lucide-react';
 import { looksLikeUrl } from '../lib/epoxyProxy';
 import type { GameItem } from '../types/game';
 
@@ -9,6 +9,7 @@ interface HomeStageProps {
   use24Hour: boolean;
   games: GameItem[];
   pinnedSlugs: string[];
+  recentSlugs?: string[];
   onLaunchGame: (game: GameItem) => void;
   onSearchInCatalog: (query: string) => void;
   onOpenProxy: (urlOrQuery?: string) => void;
@@ -37,6 +38,7 @@ export function HomeStage({
   use24Hour,
   games,
   pinnedSlugs,
+  recentSlugs = [],
   onLaunchGame,
   onSearchInCatalog,
   onOpenProxy,
@@ -78,13 +80,21 @@ export function HomeStage({
 
   const clockText = useMemo(() => formatClock(now, use24Hour), [now, use24Hour]);
 
+  const gamesBySlug = useMemo(() => new Map(games.map((g) => [g.slug, g])), [games]);
+
   const pinnedGames = useMemo(() => {
-    const bySlug = new Map(games.map((g) => [g.slug, g]));
     return pinnedSlugs
-      .map((slug) => bySlug.get(slug))
+      .map((slug) => gamesBySlug.get(slug))
       .filter((g): g is GameItem => Boolean(g))
       .slice(0, 6);
-  }, [games, pinnedSlugs]);
+  }, [gamesBySlug, pinnedSlugs]);
+
+  const recentGames = useMemo(() => {
+    return recentSlugs
+      .map((slug) => gamesBySlug.get(slug))
+      .filter((g): g is GameItem => Boolean(g))
+      .slice(0, 3);
+  }, [gamesBySlug, recentSlugs]);
 
   const quickResults = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -134,14 +144,14 @@ export function HomeStage({
   };
 
   return (
-    <div className="relative z-10 flex flex-col items-center justify-center min-h-[calc(100vh-140px)] px-4 pb-24">
-      <div className="w-full max-w-[560px] flex flex-col items-center text-center">
+    <div className="relative z-10 flex flex-col items-center justify-center min-h-[calc(100vh-128px)] px-4 pt-4 pb-28">
+      <div className="w-full max-w-[600px] flex flex-col items-center text-center">
         {/* Greeting + Giant Clock */}
         <motion.p
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-          className="text-lg sm:text-xl font-medium text-[#e4e1f5] tracking-tight mb-1"
+          className="text-base sm:text-xl font-medium text-[#dcd8f2]/90 tracking-tight mb-1"
         >
           {greetingText}
         </motion.p>
@@ -149,22 +159,22 @@ export function HomeStage({
           initial={{ opacity: 0, scale: 0.96, y: 10 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           transition={{ duration: 0.36, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
-          className="font-display font-extrabold text-[#dcdff5] leading-none tracking-tight tabular-nums select-none mb-8"
-          style={{ fontSize: 'clamp(4.25rem, 11vw, 6.25rem)' }}
+          className="font-display font-extrabold bg-gradient-to-b from-white via-[#eaecfa] to-[#c4bfdf] bg-clip-text text-transparent leading-none tracking-[-0.03em] tabular-nums select-none mb-7"
+          style={{ fontSize: 'clamp(4.25rem, 11vw, 6.5rem)' }}
         >
           {clockText}
         </motion.div>
 
-        {/* Frosted Glass Search Pill */}
+        {/* Frosted Glass Omnibox */}
         <motion.div
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.32, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
           className="relative w-full mb-8"
         >
-          <form onSubmit={handleSearchSubmit} className="relative">
+          <form onSubmit={handleSearchSubmit} className="relative group">
             <Search
-              className="w-4 h-4 text-[#9e9bb8] absolute left-5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-[#9e9bb8] group-focus-within:text-violet-200 transition-colors absolute left-5 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
             />
             <input
@@ -174,19 +184,36 @@ export function HomeStage({
               onChange={(e) => setQuery(e.target.value)}
               onFocus={() => setSearchFocused(true)}
               onBlur={() => window.setTimeout(() => setSearchFocused(false), 160)}
-              placeholder={`Search ${games.length || 500}+ games or enter a URL`}
+              placeholder={`Search ${games.length || 500}+ games or enter any URL`}
               aria-label="Search games or enter URL"
-              className="w-full h-12 pl-12 pr-12 rounded-full bg-white/[0.06] border border-white/[0.13] backdrop-blur-xl text-sm text-white placeholder:text-[#9c98b6] focus:outline-none focus:border-violet-300/45 focus:bg-white/[0.09] transition-colors shadow-lg"
+              className="w-full h-13 pl-12 pr-20 rounded-full bg-[#1a1829]/72 border border-white/[0.14] backdrop-blur-2xl text-sm text-white placeholder:text-[#9c98b6] focus:outline-none focus:border-violet-300/50 focus:bg-[#211e33]/85 focus:ring-4 focus:ring-violet-400/10 transition-all shadow-2xl"
             />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                aria-label="Clear search"
-                className="absolute right-3 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full flex items-center justify-center text-[#9e9bb8] hover:text-white hover:bg-white/[0.1] cursor-pointer"
+            {!query && !searchFocused && (
+              <span
+                aria-hidden="true"
+                className="hidden sm:inline-flex items-center justify-center px-2 py-0.5 rounded-md border border-white/[0.1] bg-white/[0.04] text-[11px] font-mono text-[#9e9bb8] absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none"
               >
-                <X className="w-4 h-4" aria-hidden="true" />
-              </button>
+                /
+              </span>
+            )}
+            {query && (
+              <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label="Clear search"
+                  className="w-8 h-8 rounded-full flex items-center justify-center text-[#9e9bb8] hover:text-white hover:bg-white/[0.1] cursor-pointer"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+                <button
+                  type="submit"
+                  aria-label="Go"
+                  className="w-8 h-8 rounded-full flex items-center justify-center bg-white/[0.14] hover:bg-white/[0.24] text-white transition-colors cursor-pointer"
+                >
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
             )}
           </form>
 
@@ -198,7 +225,7 @@ export function HomeStage({
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -6, scale: 0.98 }}
                 transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                className="absolute left-0 right-0 top-14 z-30 rounded-2xl border border-white/[0.12] bg-[#1a1829]/95 backdrop-blur-2xl shadow-2xl overflow-hidden text-left"
+                className="absolute left-0 right-0 top-15 z-30 rounded-2xl border border-white/[0.13] bg-[#181626]/95 backdrop-blur-2xl shadow-2xl overflow-hidden text-left"
               >
                 <div className="p-1.5 space-y-0.5">
                   {looksLikeUrl(query.trim()) && (
@@ -219,7 +246,7 @@ export function HomeStage({
                           Open {query.trim()}
                         </p>
                         <p className="text-xs text-violet-200/80 truncate">
-                          Browse via Vesper Epoxy TLS Proxy
+                          Browse via Vesper Proxy
                         </p>
                       </div>
                     </button>
@@ -286,8 +313,8 @@ export function HomeStage({
           </AnimatePresence>
         </motion.div>
 
-        {/* Quick-Launch Squircle Tiles */}
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-4 sm:gap-5 w-full max-w-[520px]">
+        {/* Pinned Quick-Launch Squircle Tiles */}
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-4 sm:gap-5 w-full max-w-[540px]">
           {pinnedGames.map((game, idx) => (
             <motion.div
               key={game.slug}
@@ -297,12 +324,12 @@ export function HomeStage({
               className="group relative flex flex-col items-center"
             >
               <motion.button
-                whileHover={{ y: -3, scale: 1.04 }}
+                whileHover={{ y: -4, scale: 1.05 }}
                 whileTap={{ scale: 0.95 }}
                 transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                 type="button"
                 onClick={() => onLaunchGame(game)}
-                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/[0.07] border border-white/[0.12] hover:bg-white/[0.14] hover:border-white/[0.24] backdrop-blur-xl flex items-center justify-center overflow-hidden transition-colors cursor-pointer shadow-lg"
+                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[#1e1b30]/80 border border-white/[0.14] hover:border-violet-200/40 backdrop-blur-xl p-1 flex items-center justify-center overflow-hidden transition-colors cursor-pointer shadow-xl"
                 aria-label={`Launch ${game.name}`}
               >
                 {!failedImages[game.slug] ? (
@@ -313,7 +340,7 @@ export function HomeStage({
                     onError={() =>
                       setFailedImages((prev) => ({ ...prev, [game.slug]: true }))
                     }
-                    className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl object-cover"
+                    className="w-full h-full rounded-[12px] object-cover"
                   />
                 ) : (
                   <Gamepad2 className="w-6 h-6 text-violet-200" aria-hidden="true" />
@@ -325,12 +352,12 @@ export function HomeStage({
                 onClick={() => onRemovePin(game.slug)}
                 aria-label={`Unpin ${game.name}`}
                 title="Unpin shortcut"
-                className="opacity-0 group-hover:opacity-100 focus:opacity-100 absolute -top-1.5 right-0.5 w-5 h-5 rounded-full bg-[#242038] border border-white/20 text-[#cbc7e3] hover:text-white flex items-center justify-center transition-opacity cursor-pointer"
+                className="opacity-0 group-hover:opacity-100 focus:opacity-100 absolute -top-1.5 right-0.5 w-5 h-5 rounded-full bg-[#242038] border border-white/20 text-[#cbc7e3] hover:text-white flex items-center justify-center transition-opacity cursor-pointer shadow-md"
               >
                 <X className="w-3 h-3" aria-hidden="true" />
               </button>
 
-              <span className="mt-2 text-xs text-[#cbc7e3] truncate max-w-[74px]">
+              <span className="mt-2 text-xs font-medium text-[#d4d0ea] group-hover:text-white transition-colors truncate max-w-[78px]">
                 {game.name}
               </span>
             </motion.div>
@@ -344,20 +371,63 @@ export function HomeStage({
               className="flex flex-col items-center"
             >
               <motion.button
-                whileHover={{ y: -3, scale: 1.04 }}
+                whileHover={{ y: -4, scale: 1.05 }}
                 whileTap={{ scale: 0.95 }}
                 transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                 type="button"
                 onClick={() => setPickerOpen(true)}
                 aria-label="Add game shortcut"
-                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/[0.05] border border-white/[0.1] hover:bg-white/[0.12] hover:border-white/[0.2] backdrop-blur-xl flex items-center justify-center text-[#cbc7e3] hover:text-white transition-colors cursor-pointer shadow-lg"
+                className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/[0.045] border border-dashed border-white/[0.16] hover:bg-white/[0.1] hover:border-white/[0.28] backdrop-blur-xl flex items-center justify-center text-[#cbc7e3] hover:text-white transition-colors cursor-pointer shadow-lg"
               >
                 <Plus className="w-5 h-5" aria-hidden="true" />
               </motion.button>
-              <span className="mt-2 text-xs text-[#cbc7e3]">Add</span>
+              <span className="mt-2 text-xs text-[#a9a4c7]">Add</span>
             </motion.div>
           )}
         </div>
+
+        {/* Continue Playing Strip — resume saved games without tab clutter */}
+        {recentGames.length > 0 && (
+          <motion.section
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.32, delay: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            aria-label="Continue playing"
+            className="w-full max-w-[540px] mt-8 pt-6 border-t border-white/[0.08] text-left"
+          >
+            <div className="flex items-center justify-between mb-3 px-0.5">
+              <h2 className="text-xs font-medium text-[#b4b0cd]">Continue Playing</h2>
+              <span className="text-[11px] text-[#8d88aa]">Game saves stay on this browser</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {recentGames.map((game) => (
+                <motion.button
+                  key={game.slug}
+                  whileHover={{ y: -2 }}
+                  whileTap={{ scale: 0.97 }}
+                  type="button"
+                  onClick={() => onLaunchGame(game)}
+                  className="group flex items-center gap-2.5 p-2 rounded-xl bg-[#1a1829]/70 hover:bg-[#232037]/85 border border-white/[0.1] hover:border-violet-300/35 backdrop-blur-xl text-left transition-colors cursor-pointer"
+                >
+                  <img
+                    src={game.image}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="w-9 h-9 rounded-lg object-cover bg-white/[0.06] shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-white truncate">{game.name}</p>
+                    <p className="text-[11px] text-[#9e9bb8] truncate">{game.category}</p>
+                  </div>
+                  <Play
+                    className="w-3.5 h-3.5 text-[#9e9bb8] group-hover:text-white transition-colors shrink-0 mr-1"
+                    aria-hidden="true"
+                  />
+                </motion.button>
+              ))}
+            </div>
+          </motion.section>
+        )}
       </div>
 
       {/* Add Shortcut Picker Modal */}

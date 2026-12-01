@@ -1,10 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
-import { Gamepad2, Search, Star, X } from 'lucide-react';
+import { Gamepad2, Play, Search, Star, X } from 'lucide-react';
 import type { GameCategory, GameItem } from '../types/game';
 
 export type CatalogMode = 'games' | 'favorites' | 'recent';
-export type SortOption = 'featured' | 'az' | 'popular';
+export type SortOption = 'featured' | 'popular' | 'az';
 
 interface GamesBrowserViewProps {
   mode: CatalogMode;
@@ -82,6 +82,17 @@ export function GamesBrowserView({
     return list;
   }, [games, mode, favoriteSet, recentOrderMap, activeCategory, searchQuery, sortMode]);
 
+  // Featured or latest played hero spotlight when browsing unfiltered catalog
+  const spotlightGame = useMemo(() => {
+    if (mode !== 'games' || activeCategory !== 'All' || searchQuery.trim()) {
+      return null;
+    }
+    const recentFirst = games.find((g) => recentOrderMap.get(g.slug) === 0 && !g.isExternal);
+    if (recentFirst) return { game: recentFirst, isResume: true };
+    const topFeatured = games.find((g) => g.featured && !g.isExternal);
+    return topFeatured ? { game: topFeatured, isResume: false } : null;
+  }, [games, mode, activeCategory, searchQuery, recentOrderMap]);
+
   const visibleGames = filteredGames.slice(0, visibleCount);
   const remaining = Math.max(0, filteredGames.length - visibleGames.length);
 
@@ -90,24 +101,26 @@ export function GamesBrowserView({
       ? 'Favorite Games'
       : mode === 'recent'
         ? 'Recently Played'
-        : 'All Games';
+        : 'Arcade Library';
 
   return (
-    <div className="relative z-10 mx-auto max-w-[1280px] px-4 sm:px-6 pt-4 pb-28">
-      {/* Header & Controls Glass Panel */}
-      <div className="rounded-2xl border border-white/[0.11] bg-[#1a1829]/72 backdrop-blur-2xl p-5 mb-6">
+    <div className="relative z-10 mx-auto max-w-[1320px] px-4 sm:px-6 pt-3 pb-28">
+      {/* Header & Filter Controls */}
+      <div className="rounded-2xl border border-white/[0.11] bg-[#181626]/78 backdrop-blur-2xl p-4 sm:p-5 mb-6 shadow-xl">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-4">
           <div>
-            <h1 className="font-display text-2xl font-bold text-white tracking-tight">
+            <h1 className="font-display text-2xl sm:text-[26px] font-bold text-white tracking-tight">
               {heading}
             </h1>
             <p className="text-xs text-[#a5a1c0] tabular-nums mt-0.5">
               {filteredGames.length} games available
+              <span aria-hidden="true"> · </span>
+              Progress auto-saves locally
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="relative w-full sm:w-72">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative w-full sm:w-68">
               <Search
                 className="w-4 h-4 text-[#9e9bb8] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
@@ -119,9 +132,9 @@ export function GamesBrowserView({
                   setSearchQuery(e.target.value);
                   setVisibleCount(BATCH_SIZE);
                 }}
-                placeholder="Search games or authors..."
+                placeholder="Search games or creators..."
                 aria-label="Filter games"
-                className="w-full h-10 pl-10 pr-9 rounded-full bg-white/[0.06] border border-white/[0.12] text-sm text-white placeholder:text-[#9c98b6] focus:outline-none focus:border-violet-300/50"
+                className="w-full h-10 pl-10 pr-9 rounded-full bg-white/[0.06] border border-white/[0.12] text-sm text-white placeholder:text-[#9c98b6] focus:outline-none focus:border-violet-300/50 focus:bg-white/[0.09] transition-colors"
               />
               {searchQuery && (
                 <button
@@ -139,22 +152,41 @@ export function GamesBrowserView({
             </div>
 
             {mode !== 'recent' && (
-              <select
+              <div
+                role="group"
                 aria-label="Sort games"
-                value={sortMode}
-                onChange={(e) => setSortMode(e.target.value as SortOption)}
-                className="h-10 px-3.5 rounded-full bg-[#242136] border border-white/[0.12] text-xs font-medium text-white focus:outline-none focus:border-violet-300/50 cursor-pointer"
+                className="inline-flex items-center p-1 rounded-full bg-white/[0.05] border border-white/[0.1]"
               >
-                <option value="featured">Featured First</option>
-                <option value="az">Alphabetical (A–Z)</option>
-                <option value="popular">Most Played</option>
-              </select>
+                {(
+                  [
+                    { id: 'featured', label: 'Featured' },
+                    { id: 'popular', label: 'Popular' },
+                    { id: 'az', label: 'A–Z' },
+                  ] as const
+                ).map((opt) => {
+                  const active = sortMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSortMode(opt.id)}
+                      className={`px-3 py-1 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-white/[0.16] text-white'
+                          : 'text-[#a8a4c4] hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>
 
-        {/* Genre Filter Strip */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        {/* Genre Filter Tabs */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           {categories.map((cat) => {
             const active = activeCategory === cat.name;
             return (
@@ -167,8 +199,8 @@ export function GamesBrowserView({
                 }}
                 className={`px-3.5 py-1.5 rounded-full text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
                   active
-                    ? 'bg-white/[0.18] border-white/[0.28] text-white'
-                    : 'bg-white/[0.04] border-white/[0.09] text-[#b4b0cd] hover:text-white hover:bg-white/[0.09]'
+                    ? 'bg-white/[0.16] border-white/[0.26] text-white'
+                    : 'bg-white/[0.035] border-white/[0.08] text-[#b4b0cd] hover:text-white hover:bg-white/[0.08]'
                 }`}
               >
                 {cat.name} ({cat.count})
@@ -177,6 +209,108 @@ export function GamesBrowserView({
           })}
         </div>
       </div>
+
+      {/* Spotlight Card (Continue Last Played or Featured) */}
+      {!loading && !error && spotlightGame && (
+        <motion.section
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+          className="relative rounded-2xl border border-white/[0.12] bg-[#1a1829]/85 overflow-hidden mb-6 shadow-2xl"
+        >
+          {!failedImages[spotlightGame.game.slug] && (
+            <img
+              src={spotlightGame.game.image}
+              alt=""
+              aria-hidden="true"
+              referrerPolicy="no-referrer"
+              className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-30 blur-2xl scale-110"
+            />
+          )}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#13111e]/95 via-[#171525]/82 to-[#171525]/55"
+          />
+
+          <div className="relative flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5 p-5 sm:p-6">
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden bg-white/[0.06] border border-white/[0.16] shrink-0 shadow-xl">
+                {!failedImages[spotlightGame.game.slug] ? (
+                  <img
+                    src={spotlightGame.game.image}
+                    alt={spotlightGame.game.name}
+                    referrerPolicy="no-referrer"
+                    onError={() =>
+                      setFailedImages((prev) => ({
+                        ...prev,
+                        [spotlightGame.game.slug]: true,
+                      }))
+                    }
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center">
+                    <Gamepad2 className="w-8 h-8 text-violet-200" aria-hidden="true" />
+                  </div>
+                )}
+              </div>
+
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-violet-200/90 mb-1">
+                  {spotlightGame.isResume ? 'Continue Last Session' : 'Featured Pick'}
+                  <span aria-hidden="true"> · </span>
+                  {spotlightGame.game.category}
+                </p>
+                <h2 className="font-display text-xl sm:text-2xl font-bold text-white tracking-tight truncate">
+                  {spotlightGame.game.name}
+                </h2>
+                <p className="text-xs sm:text-sm text-[#b4b0cd] mt-0.5 truncate">
+                  By {spotlightGame.game.author}
+                  {spotlightGame.game.plays > 0 && (
+                    <>
+                      <span aria-hidden="true"> · </span>
+                      <span className="tabular-nums">{spotlightGame.game.plays} plays</span>
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0 w-full sm:w-auto">
+              <motion.button
+                whileHover={{ scale: 1.03 }}
+                whileTap={{ scale: 0.96 }}
+                type="button"
+                onClick={() => onLaunchGame(spotlightGame.game)}
+                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-white text-[#141220] hover:bg-violet-100 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer shadow-lg"
+              >
+                <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+                <span>{spotlightGame.isResume ? 'Resume Game' : 'Play Now'}</span>
+              </motion.button>
+
+              <button
+                type="button"
+                onClick={() => onToggleFavorite(spotlightGame.game.slug)}
+                aria-label={
+                  favoriteSet.has(spotlightGame.game.slug)
+                    ? `Remove ${spotlightGame.game.name} from favorites`
+                    : `Add ${spotlightGame.game.name} to favorites`
+                }
+                className="w-10 h-10 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/[0.14] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <Star
+                  className={`w-4 h-4 ${
+                    favoriteSet.has(spotlightGame.game.slug)
+                      ? 'fill-amber-300 text-amber-300'
+                      : 'text-white/80'
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+            </div>
+          </div>
+        </motion.section>
+      )}
 
       {/* Loading State */}
       {loading && (
@@ -227,7 +361,7 @@ export function GamesBrowserView({
             {mode === 'favorites'
               ? 'Click the star on any game card to save it here.'
               : mode === 'recent'
-                ? 'Launch any game and it will show up in your play history.'
+                ? 'Launch any game and it will appear here to resume later.'
                 : 'Try clearing your search or choosing a different genre.'}
           </p>
           {(searchQuery || activeCategory !== 'All') && (
@@ -251,6 +385,7 @@ export function GamesBrowserView({
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
             {visibleGames.map((game, idx) => {
               const isFav = favoriteSet.has(game.slug);
+              const isRecent = recentOrderMap.has(game.slug);
               return (
                 <motion.article
                   key={game.slug}
@@ -258,18 +393,18 @@ export function GamesBrowserView({
                   animate={{ opacity: 1, y: 0 }}
                   transition={{
                     duration: 0.22,
-                    delay: Math.min(idx % BATCH_SIZE, 18) * 0.018,
+                    delay: Math.min(idx % BATCH_SIZE, 18) * 0.016,
                     ease: [0.16, 1, 0.3, 1],
                   }}
-                  whileHover={{ y: -3 }}
-                  className="group relative flex flex-col rounded-2xl border border-white/[0.09] bg-[#1b192b]/75 hover:bg-[#232037]/85 hover:border-violet-300/35 backdrop-blur-xl overflow-hidden transition-colors duration-200"
+                  whileHover={{ y: -4 }}
+                  className="group relative flex flex-col rounded-2xl border border-white/[0.09] bg-[#1a1828]/80 hover:bg-[#232037]/90 hover:border-violet-300/40 backdrop-blur-xl overflow-hidden transition-colors duration-200 shadow-lg"
                 >
                   <button
                     type="button"
                     onClick={() => onLaunchGame(game)}
                     className="flex flex-col flex-1 text-left cursor-pointer"
                   >
-                    <div className="aspect-[4/3] w-full bg-white/[0.04] overflow-hidden border-b border-white/[0.06]">
+                    <div className="relative aspect-[4/3] w-full bg-white/[0.04] overflow-hidden border-b border-white/[0.06]">
                       {!failedImages[game.slug] ? (
                         <img
                           src={game.image}
@@ -279,7 +414,7 @@ export function GamesBrowserView({
                           onError={() =>
                             setFailedImages((prev) => ({ ...prev, [game.slug]: true }))
                           }
-                          className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
+                          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.06]"
                         />
                       ) : (
                         <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center">
@@ -289,14 +424,36 @@ export function GamesBrowserView({
                           </span>
                         </div>
                       )}
+
+                      {/* Subtle bottom gradient + hover play affordance */}
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent opacity-60 group-hover:opacity-90 transition-opacity"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200"
+                      >
+                        <div className="w-10 h-10 rounded-full bg-white/90 text-[#141220] flex items-center justify-center shadow-xl">
+                          <Play className="w-4 h-4 fill-current ml-0.5" />
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="p-3 pr-10">
+                    <div className="p-3">
                       <h3 className="font-display text-sm font-semibold text-white truncate mb-0.5">
                         {game.name}
                       </h3>
                       <p className="text-xs text-[#9e9bb8] truncate">
-                        {game.author} <span aria-hidden="true">·</span> {game.category}
+                        {game.author}
+                        <span aria-hidden="true"> · </span>
+                        {game.category}
+                        {isRecent && mode === 'games' && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span className="text-violet-200/90">Played</span>
+                          </>
+                        )}
                       </p>
                     </div>
                   </button>
@@ -314,14 +471,14 @@ export function GamesBrowserView({
                         ? `Remove ${game.name} from favorites`
                         : `Add ${game.name} to favorites`
                     }
-                    className={`absolute bottom-1.5 right-1 w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                    className={`absolute top-2 right-2 w-8 h-8 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
                       isFav
-                        ? 'text-amber-300 hover:bg-white/[0.08]'
-                        : 'text-[#7e7a99] hover:text-white hover:bg-white/[0.08]'
+                        ? 'bg-[#151320]/80 border-amber-300/40 text-amber-300 opacity-100'
+                        : 'bg-[#151320]/65 border-white/[0.14] text-white/75 hover:text-white opacity-85 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100'
                     }`}
                   >
                     <Star
-                      className={`w-4 h-4 ${isFav ? 'fill-amber-300 text-amber-300' : ''}`}
+                      className={`w-3.5 h-3.5 ${isFav ? 'fill-amber-300 text-amber-300' : ''}`}
                       aria-hidden="true"
                     />
                   </motion.button>
@@ -335,7 +492,7 @@ export function GamesBrowserView({
               <button
                 type="button"
                 onClick={() => setVisibleCount((c) => c + BATCH_SIZE)}
-                className="px-5 py-2.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.14] text-xs font-medium text-white transition-colors cursor-pointer tabular-nums"
+                className="px-6 py-2.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.14] text-xs font-medium text-white transition-colors cursor-pointer tabular-nums shadow-lg"
               >
                 Show {Math.min(BATCH_SIZE, remaining)} More Games ({remaining} remaining)
               </button>

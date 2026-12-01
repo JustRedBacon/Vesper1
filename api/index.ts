@@ -704,8 +704,89 @@ html:has(.loader-ui:not([hidden])) body {
 }
 `;
 
+const CLEAN_SAVE_SHIM = `
+// Vesper Save Persistence Shim: keeps IndexedDB/idbfs & localStorage saves flushed across refreshes
+(function () {
+  if (window.__vesperSaveShimInstalled) return;
+  window.__vesperSaveShimInstalled = true;
+
+  try {
+    if (navigator.storage && typeof navigator.storage.persist === "function") {
+      navigator.storage.persist().catch(function () {});
+    }
+  } catch (_) {}
+
+  var syncing = false;
+  function flushAllSaves(source) {
+    if (syncing) return;
+    syncing = true;
+    var finished = false;
+    var done = function () {
+      if (finished) return;
+      finished = true;
+      syncing = false;
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(
+            { type: "vesper-save-flushed", ts: Date.now(), source: source || "auto" },
+            window.location.origin
+          );
+        }
+      } catch (_) {}
+    };
+
+    try {
+      var fsCandidates = [];
+      if (window.FS && typeof window.FS.syncfs === "function") fsCandidates.push(window.FS);
+      if (window.Module && window.Module.FS && typeof window.Module.FS.syncfs === "function") fsCandidates.push(window.Module.FS);
+      if (window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.FS && typeof window.unityInstance.Module.FS.syncfs === "function") {
+        fsCandidates.push(window.unityInstance.Module.FS);
+      }
+      if (fsCandidates.length > 0) {
+        var pending = fsCandidates.length;
+        for (var i = 0; i < fsCandidates.length; i++) {
+          try {
+            fsCandidates[i].syncfs(false, function () {
+              pending--;
+              if (pending <= 0) done();
+            });
+          } catch (_) {
+            pending--;
+            if (pending <= 0) done();
+          }
+        }
+        setTimeout(done, 400);
+        return;
+      }
+    } catch (_) {}
+
+    done();
+  }
+
+  window.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "hidden") flushAllSaves("visibility");
+  });
+  window.addEventListener("pagehide", function () {
+    flushAllSaves("pagehide");
+  });
+  window.addEventListener("beforeunload", function () {
+    flushAllSaves("beforeunload");
+  });
+  window.setInterval(function () {
+    flushAllSaves("interval");
+  }, 10000);
+
+  window.addEventListener("message", function (event) {
+    if (event.origin !== window.location.origin) return;
+    if (event.data && event.data.type === "vesper-flush-save") {
+      flushAllSaves("manual");
+    }
+  });
+})();
+`;
+
 function rewriteGameHtml(html: string): string {
-  return html
+  const rewritten = html
     .replace(
       /https:\/\/cdn\.jsdelivr\.net\/gh\/55gms\/assets@/gi,
       "/_assets_cdn/",
@@ -718,6 +799,16 @@ function rewriteGameHtml(html: string): string {
       /<script\b[^>]*src=["']https:\/\/www\.googletagmanager\.com\/gtag\/js[^"']*["'][^>]*>\s*<\/script>/gi,
       "",
     );
+
+  const saveTag = '<script src="/assets/js/save-shim.js"></script>';
+  if (rewritten.includes("/assets/js/save-shim.js")) return rewritten;
+  if (/<\/head>/i.test(rewritten)) {
+    return rewritten.replace(/<\/head>/i, `${saveTag}\n</head>`);
+  }
+  if (/<body[^>]*>/i.test(rewritten)) {
+    return rewritten.replace(/(<body[^>]*>)/i, `$1\n${saveTag}`);
+  }
+  return `${saveTag}\n${rewritten}`;
 }
 
 function isBlockedIp(rawIp: string): boolean {
@@ -1597,6 +1688,12 @@ export function createApp() {
     res.setHeader("Content-Type", "application/javascript; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=3600");
     res.send(CLEAN_SDK_SHIM);
+  });
+
+  app.get("/assets/js/save-shim.js", (_req: Request, res: Response) => {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.send(CLEAN_SAVE_SHIM);
   });
 
   app.get("/assets/css/loader-ui.css", (_req: Request, res: Response) => {

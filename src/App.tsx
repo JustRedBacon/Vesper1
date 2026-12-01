@@ -11,6 +11,7 @@ import { ProxyBrowserView } from './components/ProxyBrowserView';
 import { SettingsView } from './components/SettingsView';
 import { WelcomeModal } from './components/WelcomeModal';
 import { resolveInputToUrl } from './lib/epoxyProxy';
+import { requestPersistentGameStorage } from './lib/gameSaves';
 import type { GameCategory, GameItem, GamesApiResponse } from './types/game';
 import {
   DEFAULT_BACKGROUND_SETTINGS,
@@ -28,8 +29,6 @@ const CLOCK_24H_KEY = 'quasar.arcade.clock24h.v1';
 const WAVE_ANIM_KEY = 'quasar.arcade.waveAnim.v1';
 const BG_SETTINGS_KEY = 'vesper.background.v1';
 const PROXY_SETTINGS_KEY = 'vesper.proxy.v1';
-const TABS_STORAGE_KEY = 'vesper.tabs.v1';
-const ACTIVE_TAB_STORAGE_KEY = 'vesper.activeTab.v1';
 
 const DEFAULT_PINS = ['slope', '2048', 'retro-bowl', 'monkey-mart', 'polytrack'];
 const DEFAULT_TABS: WorkspaceTab[] = [{ id: 'home-1', title: 'New tab', kind: 'home' }];
@@ -63,46 +62,6 @@ function readLegacyString(key: string, legacyKey: string): string {
   return localStorage.getItem(key) || localStorage.getItem(legacyKey) || '';
 }
 
-function readSavedTabs(): WorkspaceTab[] {
-  try {
-    const raw = localStorage.getItem(TABS_STORAGE_KEY);
-    if (!raw) return DEFAULT_TABS;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_TABS;
-    const validKinds = new Set([
-      'home',
-      'games',
-      'favorites',
-      'recent',
-      'settings',
-      'game',
-      'proxy',
-    ]);
-    const filtered = parsed.filter(
-      (t): t is WorkspaceTab =>
-        Boolean(t) &&
-        typeof t.id === 'string' &&
-        typeof t.title === 'string' &&
-        validKinds.has(t.kind),
-    );
-    return filtered.length > 0 ? filtered : DEFAULT_TABS;
-  } catch {
-    return DEFAULT_TABS;
-  }
-}
-
-function readSavedActiveTab(initialTabs: WorkspaceTab[]): string {
-  try {
-    const saved = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
-    if (saved && initialTabs.some((t) => t.id === saved)) {
-      return saved;
-    }
-  } catch {
-    // Ignore storage read errors
-  }
-  return initialTabs[0]?.id || 'home-1';
-}
-
 export default function App() {
   const [games, setGames] = useState<GameItem[]>([]);
   const [categories, setCategories] = useState<{ name: GameCategory; count: number }[]>([]);
@@ -114,10 +73,8 @@ export default function App() {
     return hasQueryGame || reduced;
   });
 
-  const [tabs, setTabs] = useState<WorkspaceTab[]>(readSavedTabs);
-  const [activeTabId, setActiveTabId] = useState<string>(() =>
-    readSavedActiveTab(readSavedTabs()),
-  );
+  const [tabs, setTabs] = useState<WorkspaceTab[]>(DEFAULT_TABS);
+  const [activeTabId, setActiveTabId] = useState<string>(DEFAULT_TABS[0].id);
   const [catalogSearchSeed, setCatalogSearchSeed] = useState('');
 
   const [favorites, setFavorites] = useState<string[]>(() =>
@@ -170,22 +127,16 @@ export default function App() {
     return DEFAULT_PROXY_SETTINGS;
   });
 
-  // Persist open workspace tabs and active tab across page refreshes
+  // Ensure refreshes always start cleanly with zero stale clumped tabs & durable game storage
   useEffect(() => {
     try {
-      localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(tabs));
+      localStorage.removeItem('vesper.tabs.v1');
+      localStorage.removeItem('vesper.activeTab.v1');
     } catch {
-      // Ignore storage quota errors
+      // Ignore storage errors
     }
-  }, [tabs]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTabId);
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [activeTabId]);
+    void requestPersistentGameStorage();
+  }, []);
 
   useEffect(() => {
     if (minSplashDone) return;
@@ -303,10 +254,6 @@ export default function App() {
     });
     setActiveTabId(tabId);
 
-    const url = new URL(window.location.href);
-    url.searchParams.set('game', game.slug);
-    window.history.replaceState({}, '', url.toString());
-
     setRecentSlugs((prev) => {
       const next = [game.slug, ...prev.filter((s) => s !== game.slug)].slice(0, 36);
       writeStringArray(RECENT_KEY, next);
@@ -346,9 +293,6 @@ export default function App() {
         { id, title, kind: 'proxy', proxyUrl: targetUrl },
       ]);
       setActiveTabId(id);
-      const url = new URL(window.location.href);
-      url.searchParams.delete('game');
-      window.history.replaceState({}, '', url.toString());
     },
     [proxySettings.searchEngine, tabs],
   );
@@ -374,9 +318,6 @@ export default function App() {
         return [...prev, { id: tabId, title: titleMap[section], kind: section }];
       });
       setActiveTabId(tabId);
-      const url = new URL(window.location.href);
-      url.searchParams.delete('game');
-      window.history.replaceState({}, '', url.toString());
     },
     [openProxyTab],
   );
@@ -390,9 +331,6 @@ export default function App() {
       setTabs((prev) => [{ id, title: 'New tab', kind: 'home' }, ...prev]);
       setActiveTabId(id);
     }
-    const url = new URL(window.location.href);
-    url.searchParams.delete('game');
-    window.history.replaceState({}, '', url.toString());
   }, [tabs]);
 
   const closeTab = useCallback(
@@ -404,13 +342,6 @@ export default function App() {
         if (activeTabId === id) {
           const fallback = next[Math.max(0, idx - 1)] || next[0];
           setActiveTabId(fallback.id);
-          const url = new URL(window.location.href);
-          if (fallback.kind === 'game' && fallback.gameSlug) {
-            url.searchParams.set('game', fallback.gameSlug);
-          } else {
-            url.searchParams.delete('game');
-          }
-          window.history.replaceState({}, '', url.toString());
         }
         return next;
       });
@@ -418,20 +349,14 @@ export default function App() {
     [activeTabId],
   );
 
-  const selectTab = useCallback(
-    (id: string) => {
-      setActiveTabId(id);
-      const target = tabs.find((t) => t.id === id);
-      const url = new URL(window.location.href);
-      if (target?.kind === 'game' && target.gameSlug) {
-        url.searchParams.set('game', target.gameSlug);
-      } else {
-        url.searchParams.delete('game');
-      }
-      window.history.replaceState({}, '', url.toString());
-    },
-    [tabs],
-  );
+  const closeOtherTabs = useCallback(() => {
+    setTabs(DEFAULT_TABS);
+    setActiveTabId(DEFAULT_TABS[0].id);
+  }, []);
+
+  const selectTab = useCallback((id: string) => {
+    setActiveTabId(id);
+  }, []);
 
   const playRandomGame = useCallback(() => {
     if (games.length === 0) return;
@@ -503,6 +428,7 @@ export default function App() {
           activeTabId={activeTab?.id || ''}
           onSelectTab={selectTab}
           onCloseTab={closeTab}
+          onCloseOtherTabs={closeOtherTabs}
           onNewTab={openNewHomeTab}
         />
 
@@ -522,6 +448,7 @@ export default function App() {
                   use24Hour={use24Hour}
                   games={games}
                   pinnedSlugs={pinnedSlugs}
+                  recentSlugs={recentSlugs}
                   onLaunchGame={launchGameTab}
                   onSearchInCatalog={(q) => openSectionTab('games', q)}
                   onOpenProxy={(input) => openProxyTab(input)}

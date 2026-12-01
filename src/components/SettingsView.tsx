@@ -1,6 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { getProxyServerInfo, type ProxyServerInfo } from '../lib/epoxyProxy';
+import {
+  exportGameSavesBundle,
+  getGameSaveSummary,
+  importGameSavesBundle,
+  type GameSaveSummary,
+} from '../lib/gameSaves';
 import {
   DEFAULT_BACKGROUND_SETTINGS,
   PALETTE_CONFIGS,
@@ -82,10 +88,54 @@ export function SettingsView({
   const [wispInput, setWispInput] = useState(proxySettings.wispUrl);
   const [wispSaved, setWispSaved] = useState(false);
   const [serverInfo, setServerInfo] = useState<ProxyServerInfo | null>(null);
+  const [saveSummary, setSaveSummary] = useState<GameSaveSummary>({
+    localKeysCount: 0,
+    indexedDbCount: 0,
+  });
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     getProxyServerInfo().then(setServerInfo).catch(() => {});
+    getGameSaveSummary().then(setSaveSummary).catch(() => {});
   }, []);
+
+  const handleExportSaves = () => {
+    try {
+      const bundle = exportGameSavesBundle();
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `vesper-game-saves-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setSaveMessage(
+        `Exported ${Object.keys(bundle.localStorage).length} game save entries.`,
+      );
+      window.setTimeout(() => setSaveMessage(null), 3000);
+    } catch {
+      setSaveMessage('Unable to export game saves.');
+    }
+  };
+
+  const handleImportSaves = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const restored = importGameSavesBundle(text);
+      const summary = await getGameSaveSummary();
+      setSaveSummary(summary);
+      setSaveMessage(`Restored ${restored} game save entries.`);
+      window.setTimeout(() => setSaveMessage(null), 3500);
+    } catch (err) {
+      setSaveMessage(err instanceof Error ? err.message : 'Invalid backup file.');
+    }
+  };
 
   const handleSubmitName = (e: React.FormEvent) => {
     e.preventDefault();
@@ -392,6 +442,44 @@ export function SettingsView({
               'engine',
             )}
           </div>
+        </section>
+
+        {/* Game Saves & Backup */}
+        <section className="pt-5 border-t border-white/[0.08] space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-medium text-white">Game Saves &amp; Backup</p>
+              <p className="text-xs text-[#9e9bb8] tabular-nums">
+                {saveSummary.localKeysCount} save keys and {saveSummary.indexedDbCount} game databases stored in this browser.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleExportSaves}
+                className="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-white transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Export Saves
+              </button>
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                className="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.1] text-[#cbc7e3] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Import Saves
+              </button>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleImportSaves}
+                className="hidden"
+              />
+            </div>
+          </div>
+          {saveMessage && (
+            <p className="text-xs text-violet-200">{saveMessage}</p>
+          )}
         </section>
 
         {/* Home Shortcuts Reset */}

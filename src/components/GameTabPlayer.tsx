@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Check,
   ExternalLink,
   Gamepad2,
   Maximize2,
   Pin,
   RotateCw,
+  Save,
   Star,
   X,
 } from 'lucide-react';
@@ -35,6 +37,7 @@ export function GameTabPlayer({
   const [loading, setLoading] = useState(true);
   const [showBypass, setShowBypass] = useState(false);
   const [imgErr, setImgErr] = useState(false);
+  const [saveFlushed, setSaveFlushed] = useState(false);
 
   useEffect(() => {
     setLoading(true);
@@ -54,6 +57,33 @@ export function GameTabPlayer({
     }
   }, [isActive, loading]);
 
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
+      const data = event.data as { type?: string; source?: string } | undefined;
+      if (data?.type === 'vesper-save-flushed' && data.source === 'manual') {
+        setSaveFlushed(true);
+        window.setTimeout(() => setSaveFlushed(false), 2000);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  const triggerFlushSave = () => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage(
+        { type: 'vesper-flush-save' },
+        window.location.origin,
+      );
+      setSaveFlushed(true);
+      window.setTimeout(() => setSaveFlushed(false), 1800);
+    } catch {
+      // Ignore cross-frame timing issues
+    }
+  };
+
   const handleFullscreen = () => {
     const el = iframeRef.current;
     if (el && el.requestFullscreen) {
@@ -62,9 +92,12 @@ export function GameTabPlayer({
   };
 
   const handleReload = () => {
+    triggerFlushSave();
     setLoading(true);
     setShowBypass(false);
-    setReloadNonce((n) => n + 1);
+    window.setTimeout(() => {
+      setReloadNonce((n) => n + 1);
+    }, 120);
   };
 
   return (
@@ -72,12 +105,12 @@ export function GameTabPlayer({
       initial={false}
       animate={isActive ? { opacity: 1, y: 0 } : { opacity: 0, y: 6 }}
       transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-      className={`relative z-10 mx-auto max-w-[1320px] px-4 sm:px-6 pt-2 pb-24 flex-col h-[calc(100vh-56px)] ${
+      className={`relative z-10 mx-auto max-w-[1340px] px-3 sm:px-6 pt-1 pb-24 flex-col h-[calc(100vh-56px)] ${
         isActive ? 'flex' : 'hidden'
       }`}
     >
       {/* Compact Game Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 mb-3 rounded-2xl border border-white/[0.11] bg-[#1a1829]/80 backdrop-blur-xl">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2 mb-2.5 rounded-2xl border border-white/[0.11] bg-[#181626]/84 backdrop-blur-2xl shadow-lg">
         <div className="flex items-center gap-3 min-w-0">
           {!imgErr ? (
             <img
@@ -85,7 +118,7 @@ export function GameTabPlayer({
               alt=""
               referrerPolicy="no-referrer"
               onError={() => setImgErr(true)}
-              className="w-8 h-8 rounded-lg object-cover bg-white/[0.06] shrink-0"
+              className="w-8 h-8 rounded-lg object-cover bg-white/[0.06] shrink-0 ring-1 ring-white/10"
             />
           ) : (
             <div className="w-8 h-8 rounded-lg bg-white/[0.08] flex items-center justify-center shrink-0">
@@ -103,6 +136,26 @@ export function GameTabPlayer({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {!game.isExternal && (
+            <button
+              type="button"
+              onClick={triggerFlushSave}
+              title="Flush in-game progress to browser storage"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                saveFlushed
+                  ? 'bg-emerald-400/15 border-emerald-300/35 text-emerald-200'
+                  : 'bg-white/[0.05] border-white/[0.1] text-[#cbc7e3] hover:text-white hover:bg-white/[0.1]'
+              }`}
+            >
+              {saveFlushed ? (
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <Save className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>{saveFlushed ? 'Saved' : 'Save'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onToggleFavorite(game.slug)}
@@ -117,14 +170,14 @@ export function GameTabPlayer({
               className={`w-3.5 h-3.5 ${isFavorite ? 'fill-amber-300 text-amber-300' : ''}`}
               aria-hidden="true"
             />
-            <span>{isFavorite ? 'Saved' : 'Favorite'}</span>
+            <span className="hidden sm:inline">{isFavorite ? 'Favorited' : 'Favorite'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => onTogglePin(game.slug)}
             aria-pressed={isPinned}
-            className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               isPinned
                 ? 'bg-violet-400/20 border-violet-300/35 text-violet-100'
                 : 'bg-white/[0.05] border-white/[0.1] text-[#cbc7e3] hover:text-white hover:bg-white/[0.1]'
@@ -142,16 +195,16 @@ export function GameTabPlayer({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-white/[0.05] border border-white/[0.1] text-[#cbc7e3] hover:text-white hover:bg-white/[0.1] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Reload</span>
+                <span className="hidden sm:inline">Reload</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleFullscreen}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium bg-white/[0.16] border border-white/[0.22] text-white hover:bg-white/[0.24] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium bg-white/[0.15] border border-white/[0.22] text-white hover:bg-white/[0.24] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Fullscreen</span>
+                <span className="hidden sm:inline">Fullscreen</span>
               </button>
             </>
           )}
@@ -201,17 +254,16 @@ export function GameTabPlayer({
                   className="absolute inset-0 z-10 flex flex-col items-center justify-center p-6 text-center overflow-hidden"
                   style={{
                     background:
-                      'radial-gradient(circle at 55% 35%, #221f35 0%, #171525 55%, #100f1a 100%)',
+                      'radial-gradient(circle at 55% 35%, #231f38 0%, #171525 55%, #0f0e18 100%)',
                   }}
                 >
-                  {/* Atmospheric blurred backdrop derived from the game's own cover art */}
                   {!imgErr && (
                     <img
                       src={game.image}
                       alt=""
                       aria-hidden="true"
                       referrerPolicy="no-referrer"
-                      className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-20 blur-3xl scale-110"
+                      className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-22 blur-3xl scale-110"
                     />
                   )}
 
@@ -220,7 +272,7 @@ export function GameTabPlayer({
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.96 }}
                     transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-                    className="relative w-full max-w-[330px] rounded-2xl border border-white/[0.14] bg-[#191629]/85 backdrop-blur-2xl p-6 shadow-2xl flex flex-col items-center"
+                    className="relative w-full max-w-[340px] rounded-2xl border border-white/[0.14] bg-[#191629]/88 backdrop-blur-2xl p-6 shadow-2xl flex flex-col items-center"
                   >
                     <div className="w-28 h-28 rounded-2xl overflow-hidden bg-white/[0.08] border border-white/[0.18] mb-4 flex items-center justify-center shadow-xl">
                       {!imgErr ? (
@@ -238,15 +290,14 @@ export function GameTabPlayer({
                     <p className="font-display text-lg font-semibold text-white mb-0.5 truncate max-w-full">
                       {game.name}
                     </p>
-                    <p className="text-xs text-[#9e9bb8] mb-4">
+                    <p className="text-xs text-[#a5a1c0] mb-4">
                       {game.author} <span aria-hidden="true">·</span> Loading game...
                     </p>
                     <div className="w-full h-1.5 rounded-full bg-white/[0.1] overflow-hidden">
-                      <div
-                        className="h-full w-1/2 rounded-full bg-violet-200/80"
-                        style={{
-                          animation: 'vesper-frame-bar 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite',
-                        }}
+                      <motion.div
+                        className="h-full w-1/2 rounded-full bg-gradient-to-r from-violet-300/60 via-violet-100 to-violet-300/60"
+                        animate={{ x: ['-110%', '220%'] }}
+                        transition={{ duration: 1.1, repeat: Infinity, ease: [0.4, 0, 0.2, 1] }}
                       />
                     </div>
                     {showBypass && (
@@ -259,12 +310,6 @@ export function GameTabPlayer({
                       </button>
                     )}
                   </motion.div>
-                  <style>{`
-                    @keyframes vesper-frame-bar {
-                      0% { transform: translateX(-100%); }
-                      100% { transform: translateX(220%); }
-                    }
-                  `}</style>
                 </motion.div>
               )}
             </AnimatePresence>

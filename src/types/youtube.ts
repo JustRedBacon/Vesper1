@@ -2,31 +2,33 @@ export interface YouTubeVideo {
   id: string;
   title: string;
   channel: string;
+  channelId?: string;
   channelUrl?: string;
   channelAvatar?: string;
   thumbnail: string;
   duration: string;
   views: string;
   publishedTime: string;
+  publishedAt?: string;
 }
 
-export type YouTubeTopic =
-  | 'trending'
-  | 'music'
-  | 'gaming'
-  | 'lofi'
-  | 'tech'
-  | 'sports'
-  | 'comedy';
+export interface YouTubeChannel {
+  id: string;
+  name: string;
+  handle?: string;
+  subscribers?: string;
+  description?: string;
+  avatar: string;
+  url: string;
+}
 
-export const YOUTUBE_TOPICS: { id: YouTubeTopic; label: string }[] = [
-  { id: 'trending', label: 'Trending' },
-  { id: 'music', label: 'Music' },
-  { id: 'gaming', label: 'Gaming' },
-  { id: 'lofi', label: 'Lofi & Study' },
-  { id: 'tech', label: 'Tech' },
-  { id: 'sports', label: 'Sports' },
-  { id: 'comedy', label: 'Comedy' },
+export const QUICK_SEARCH_SUGGESTIONS: string[] = [
+  'Lofi Girl',
+  'MKBHD',
+  'Slope high score',
+  'Coding music',
+  'Minecraft survival',
+  'NBA highlights',
 ];
 
 export function extractYouTubeVideoId(rawInput: string): string | null {

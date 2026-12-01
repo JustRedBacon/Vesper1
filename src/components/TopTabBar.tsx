@@ -9,15 +9,17 @@ import {
   Settings,
   Star,
   X,
+  Youtube,
 } from 'lucide-react';
 
 export interface WorkspaceTab {
   id: string;
   title: string;
-  kind: 'home' | 'games' | 'favorites' | 'recent' | 'settings' | 'game' | 'proxy';
+  kind: 'home' | 'games' | 'youtube' | 'favorites' | 'recent' | 'settings' | 'game' | 'proxy';
   gameSlug?: string;
   gameImage?: string;
   proxyUrl?: string;
+  youtubeSeed?: string;
 }
 
 interface TopTabBarProps {
@@ -53,6 +55,8 @@ export function TopTabBar({
         return <Home className="w-3.5 h-3.5 shrink-0 text-violet-200/85" aria-hidden="true" />;
       case 'games':
         return <Gamepad2 className="w-3.5 h-3.5 shrink-0 text-violet-200/85" aria-hidden="true" />;
+      case 'youtube':
+        return <Youtube className="w-3.5 h-3.5 shrink-0 text-rose-300/90" aria-hidden="true" />;
       case 'proxy':
         return <Globe className="w-3.5 h-3.5 shrink-0 text-violet-200/85" aria-hidden="true" />;
       case 'favorites':

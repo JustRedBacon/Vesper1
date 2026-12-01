@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowRight, Gamepad2, Globe, Play, Plus, Search, X } from 'lucide-react';
+import { ArrowRight, Gamepad2, Globe, Play, Plus, Search, X, Youtube } from 'lucide-react';
 import { looksLikeUrl } from '../lib/epoxyProxy';
+import { extractYouTubeVideoId } from '../types/youtube';
 import type { GameItem } from '../types/game';
 
 interface HomeStageProps {
@@ -12,6 +13,7 @@ interface HomeStageProps {
   recentSlugs?: string[];
   onLaunchGame: (game: GameItem) => void;
   onSearchInCatalog: (query: string) => void;
+  onOpenYouTube: (queryOrUrl?: string) => void;
   onOpenProxy: (urlOrQuery?: string) => void;
   onAddPin: (slug: string) => void;
   onRemovePin: (slug: string) => void;
@@ -41,6 +43,7 @@ export function HomeStage({
   recentSlugs = [],
   onLaunchGame,
   onSearchInCatalog,
+  onOpenYouTube,
   onOpenProxy,
   onAddPin,
   onRemovePin,
@@ -123,6 +126,11 @@ export function HomeStage({
     const trimmed = query.trim();
     if (!trimmed) {
       onSearchInCatalog('');
+      return;
+    }
+    if (extractYouTubeVideoId(trimmed)) {
+      onOpenYouTube(trimmed);
+      setQuery('');
       return;
     }
     if (looksLikeUrl(trimmed)) {
@@ -228,7 +236,31 @@ export function HomeStage({
                 className="absolute left-0 right-0 top-15 z-30 rounded-2xl border border-white/[0.13] bg-[#181626]/95 backdrop-blur-2xl shadow-2xl overflow-hidden text-left"
               >
                 <div className="p-1.5 space-y-0.5">
-                  {looksLikeUrl(query.trim()) && (
+                  {extractYouTubeVideoId(query.trim()) && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        onOpenYouTube(query.trim());
+                        setQuery('');
+                      }}
+                      className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 transition-colors cursor-pointer"
+                    >
+                      <div className="w-9 h-9 rounded-lg bg-rose-500/20 flex items-center justify-center shrink-0">
+                        <Youtube className="w-4 h-4 text-rose-300" aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-white truncate">
+                          Watch directly in Vesper YouTube
+                        </p>
+                        <p className="text-xs text-rose-200/80 truncate">
+                          Instant player without full-site proxy
+                        </p>
+                      </div>
+                    </button>
+                  )}
+
+                  {looksLikeUrl(query.trim()) && !extractYouTubeVideoId(query.trim()) && (
                     <button
                       type="button"
                       onMouseDown={(e) => {
@@ -294,18 +326,32 @@ export function HomeStage({
                   )}
 
                   {!looksLikeUrl(query.trim()) && (
-                    <button
-                      type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        onOpenProxy(query.trim());
-                        setQuery('');
-                      }}
-                      className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#cbc7e3] hover:text-white hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
-                    >
-                      <Globe className="w-3.5 h-3.5 text-violet-300" aria-hidden="true" />
-                      <span>Search the web for &ldquo;{query.trim()}&rdquo; via Proxy</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          onOpenYouTube(query.trim());
+                          setQuery('');
+                        }}
+                        className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#e0d8ef] hover:text-white hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
+                      >
+                        <Youtube className="w-3.5 h-3.5 text-rose-300" aria-hidden="true" />
+                        <span>Search YouTube for &ldquo;{query.trim()}&rdquo;</span>
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          onOpenProxy(query.trim());
+                          setQuery('');
+                        }}
+                        className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#cbc7e3] hover:text-white hover:bg-white/[0.06] rounded-xl text-center cursor-pointer"
+                      >
+                        <Globe className="w-3.5 h-3.5 text-violet-300" aria-hidden="true" />
+                        <span>Search the web for &ldquo;{query.trim()}&rdquo; via Proxy</span>
+                      </button>
+                    </>
                   )}
                 </div>
               </motion.div>

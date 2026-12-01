@@ -8,9 +8,10 @@ import {
   Settings,
   Shuffle,
   Star,
+  Youtube,
 } from 'lucide-react';
 
-export type DockSection = 'home' | 'games' | 'proxy' | 'favorites' | 'recent' | 'settings';
+export type DockSection = 'home' | 'games' | 'youtube' | 'proxy' | 'favorites' | 'recent' | 'settings';
 
 interface BottomDockProps {
   activeSection: DockSection;
@@ -34,6 +35,11 @@ export function BottomDock({
       id: 'games',
       label: 'Games',
       icon: <Gamepad2 className="w-4 h-4 shrink-0" aria-hidden="true" />,
+    },
+    {
+      id: 'youtube',
+      label: 'YouTube',
+      icon: <Youtube className="w-4 h-4 shrink-0 text-rose-300" aria-hidden="true" />,
     },
     {
       id: 'proxy',

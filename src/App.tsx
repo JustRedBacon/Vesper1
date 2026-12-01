@@ -8,6 +8,7 @@ import { HomeStage } from './components/HomeStage';
 import { GamesBrowserView } from './components/GamesBrowserView';
 import { GameTabPlayer } from './components/GameTabPlayer';
 import { ProxyBrowserView } from './components/ProxyBrowserView';
+import { YouTubeBrowserView } from './components/YouTubeBrowserView';
 import { SettingsView } from './components/SettingsView';
 import { WelcomeModal } from './components/WelcomeModal';
 import { resolveInputToUrl } from './lib/epoxyProxy';
@@ -297,13 +298,36 @@ export default function App() {
     [proxySettings.searchEngine, tabs],
   );
 
+  const openYouTubeTab = useCallback((seed = '') => {
+    const trimmed = seed.trim();
+    const tabId = 'section-youtube';
+    setTabs((prev) => {
+      const existing = prev.find((t) => t.id === tabId);
+      if (existing) {
+        if (!trimmed) return prev;
+        return prev.map((t) =>
+          t.id === tabId ? { ...t, youtubeSeed: trimmed } : t,
+        );
+      }
+      return [
+        ...prev,
+        { id: tabId, title: 'YouTube', kind: 'youtube', youtubeSeed: trimmed },
+      ];
+    });
+    setActiveTabId(tabId);
+  }, []);
+
   const openSectionTab = useCallback(
     (section: Exclude<DockSection, 'home'>, searchSeed = '') => {
       if (section === 'proxy') {
         openProxyTab(searchSeed || undefined);
         return;
       }
-      const titleMap: Record<Exclude<DockSection, 'home' | 'proxy'>, string> = {
+      if (section === 'youtube') {
+        openYouTubeTab(searchSeed);
+        return;
+      }
+      const titleMap: Record<Exclude<DockSection, 'home' | 'proxy' | 'youtube'>, string> = {
         games: 'Games',
         favorites: 'Favorites',
         recent: 'History',
@@ -319,7 +343,7 @@ export default function App() {
       });
       setActiveTabId(tabId);
     },
-    [openProxyTab],
+    [openProxyTab, openYouTubeTab],
   );
 
   const openNewHomeTab = useCallback(() => {
@@ -388,6 +412,11 @@ export default function App() {
     [tabs],
   );
 
+  const openYouTubeTabItem = useMemo(
+    () => tabs.find((t) => t.kind === 'youtube') || null,
+    [tabs],
+  );
+
   const updateProxyTabInfo = useCallback(
     (id: string, title: string, proxyUrl: string) => {
       setTabs((prev) =>
@@ -399,6 +428,7 @@ export default function App() {
 
   const activeDockSection: DockSection =
     activeTab?.kind === 'games' ||
+    activeTab?.kind === 'youtube' ||
     activeTab?.kind === 'proxy' ||
     activeTab?.kind === 'favorites' ||
     activeTab?.kind === 'recent' ||
@@ -451,6 +481,7 @@ export default function App() {
                   recentSlugs={recentSlugs}
                   onLaunchGame={launchGameTab}
                   onSearchInCatalog={(q) => openSectionTab('games', q)}
+                  onOpenYouTube={(input) => openYouTubeTab(input)}
                   onOpenProxy={(input) => openProxyTab(input)}
                   onAddPin={addPin}
                   onRemovePin={removePin}
@@ -544,6 +575,16 @@ export default function App() {
               onCloseTab={() => closeTab(tab.id)}
             />
           ))}
+
+          {/* Keep open YouTube tab mounted so switching tabs keeps playback alive */}
+          {openYouTubeTabItem && (
+            <div className={activeTab?.id === openYouTubeTabItem.id ? 'block' : 'hidden'}>
+              <YouTubeBrowserView
+                initialQueryOrUrl={openYouTubeTabItem.youtubeSeed || ''}
+                onOpenInProxy={(url) => openProxyTab(url)}
+              />
+            </div>
+          )}
 
           {/* Keep open proxy tabs mounted so switching tabs preserves page state */}
           {openProxyTabs.map((tab) => (

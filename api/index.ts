@@ -1527,6 +1527,313 @@ export function createApp() {
     },
   );
 
+  // 1b. YouTube Direct Search & Video Info API (no full-page proxy needed)
+  interface YouTubeSearchItem {
+    id: string;
+    title: string;
+    channel: string;
+    channelUrl?: string;
+    channelAvatar?: string;
+    thumbnail: string;
+    duration: string;
+    views: string;
+    publishedTime: string;
+  }
+
+  const YOUTUBE_TOPIC_QUERIES: Record<string, string> = {
+    trending: "trending videos today",
+    music: "top music hits official video",
+    gaming: "gaming gameplay highlights",
+    lofi: "lofi hip hop chill beats",
+    tech: "tech hardware reviews 2026",
+    sports: "sports highlights",
+    comedy: "funny viral clips",
+  };
+
+  const youtubeSearchCache = new Map<
+    string,
+    { items: YouTubeSearchItem[]; at: number }
+  >();
+  const YOUTUBE_CACHE_TTL_MS = 10 * 60 * 1000;
+
+  function extractYtInitialDataJson(html: string): Record<string, unknown> | null {
+    const markers = ["var ytInitialData = ", 'window["ytInitialData"] = ', "ytInitialData = "];
+    let startIdx = -1;
+    for (const marker of markers) {
+      const idx = html.indexOf(marker);
+      if (idx >= 0) {
+        startIdx = html.indexOf("{", idx + marker.length);
+        if (startIdx >= 0) break;
+      }
+    }
+    if (startIdx < 0) return null;
+
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = startIdx; i < html.length; i++) {
+      const ch = html[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === "{") {
+        depth++;
+      } else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          try {
+            return JSON.parse(html.slice(startIdx, i + 1)) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function safeHttpsImageUrl(raw: unknown, fallback = ""): string {
+    if (typeof raw !== "string" || !raw.trim()) return fallback;
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("//")) return `https:${trimmed}`;
+    if (trimmed.startsWith("https://")) return trimmed;
+    return fallback;
+  }
+
+  function extractYouTubeVideosFromData(data: Record<string, unknown>): YouTubeSearchItem[] {
+    const results: YouTubeSearchItem[] = [];
+    const seenIds = new Set<string>();
+
+    const contentsRoot = (
+      data?.contents as Record<string, any> | undefined
+    )?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents;
+
+    const sections = Array.isArray(contentsRoot) ? contentsRoot : [];
+    const candidates: any[] = [];
+
+    for (const section of sections) {
+      const sectionItems = section?.itemSectionRenderer?.contents;
+      if (Array.isArray(sectionItems)) {
+        for (const item of sectionItems) {
+          if (item?.videoRenderer) candidates.push(item.videoRenderer);
+          if (item?.gridVideoRenderer) candidates.push(item.gridVideoRenderer);
+          const shelfItems =
+            item?.shelfRenderer?.content?.verticalListRenderer?.items ||
+            item?.shelfRenderer?.content?.horizontalListRenderer?.items;
+          if (Array.isArray(shelfItems)) {
+            for (const sItem of shelfItems) {
+              if (sItem?.videoRenderer) candidates.push(sItem.videoRenderer);
+              if (sItem?.gridVideoRenderer) candidates.push(sItem.gridVideoRenderer);
+            }
+          }
+        }
+      }
+    }
+
+    for (const v of candidates) {
+      const id = typeof v?.videoId === "string" ? v.videoId.trim() : "";
+      if (!/^[A-Za-z0-9_-]{11}$/.test(id) || seenIds.has(id)) continue;
+
+      const title =
+        v?.title?.runs?.map((r: any) => r?.text || "").join("") ||
+        v?.title?.simpleText ||
+        "";
+      if (!title) continue;
+
+      const channel =
+        v?.ownerText?.runs?.[0]?.text ||
+        v?.longBylineText?.runs?.[0]?.text ||
+        v?.shortBylineText?.runs?.[0]?.text ||
+        "YouTube Creator";
+
+      const channelNavPath =
+        v?.ownerText?.runs?.[0]?.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url ||
+        "";
+      const channelUrl =
+        typeof channelNavPath === "string" && channelNavPath.startsWith("/")
+          ? `https://www.youtube.com${channelNavPath}`
+          : undefined;
+
+      const thumbs = v?.thumbnail?.thumbnails;
+      const bestThumb = Array.isArray(thumbs) && thumbs.length > 0
+        ? thumbs[thumbs.length - 1]?.url
+        : "";
+      const thumbnail = safeHttpsImageUrl(
+        bestThumb,
+        `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+      );
+
+      const avatarThumbs =
+        v?.channelThumbnailSupportedRenderers?.channelThumbnailWithLinkRenderer?.thumbnail?.thumbnails;
+      const channelAvatar =
+        Array.isArray(avatarThumbs) && avatarThumbs.length > 0
+          ? safeHttpsImageUrl(avatarThumbs[avatarThumbs.length - 1]?.url)
+          : undefined;
+
+      const duration =
+        v?.lengthText?.simpleText ||
+        v?.thumbnailOverlays?.find((o: any) => o?.thumbnailOverlayTimeStatusRenderer)
+          ?.thumbnailOverlayTimeStatusRenderer?.text?.simpleText ||
+        "LIVE";
+
+      const views =
+        v?.shortViewCountText?.simpleText ||
+        v?.viewCountText?.simpleText ||
+        (Array.isArray(v?.viewCountText?.runs)
+          ? v.viewCountText.runs.map((r: any) => r?.text || "").join("")
+          : "") ||
+        "";
+
+      const publishedTime = v?.publishedTimeText?.simpleText || "";
+
+      seenIds.add(id);
+      results.push({
+        id,
+        title: title.trim(),
+        channel: channel.trim(),
+        channelUrl,
+        channelAvatar: channelAvatar || undefined,
+        thumbnail,
+        duration: String(duration).trim(),
+        views: String(views).trim(),
+        publishedTime: String(publishedTime).trim(),
+      });
+
+      if (results.length >= 24) break;
+    }
+
+    return results;
+  }
+
+  app.get("/api/youtube/search", async (req: Request, res: Response) => {
+    const rawQuery = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    const rawCategory =
+      typeof req.query.category === "string"
+        ? req.query.category.trim().toLowerCase()
+        : "trending";
+
+    const query =
+      rawQuery.slice(0, 140) ||
+      YOUTUBE_TOPIC_QUERIES[rawCategory] ||
+      YOUTUBE_TOPIC_QUERIES.trending;
+
+    const cacheKey = query.toLowerCase();
+    const cached = youtubeSearchCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < YOUTUBE_CACHE_TTL_MS) {
+      return res.json({ query, items: cached.items });
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+
+    try {
+      const target = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&hl=en&gl=US`;
+      const upstream = await fetch(target, {
+        headers: {
+          "user-agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+          "accept-language": "en-US,en;q=0.9",
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (!upstream.ok) {
+        return res.status(502).json({ error: `YouTube search returned ${upstream.status}` });
+      }
+
+      const html = await upstream.text();
+      const data = extractYtInitialDataJson(html);
+      const items = data ? extractYouTubeVideosFromData(data) : [];
+
+      if (youtubeSearchCache.size >= 60) {
+        const oldest = youtubeSearchCache.keys().next().value;
+        if (oldest) youtubeSearchCache.delete(oldest);
+      }
+      if (items.length > 0) {
+        youtubeSearchCache.set(cacheKey, { items, at: Date.now() });
+      }
+
+      return res.json({ query, items });
+    } catch (error) {
+      clearTimeout(timer);
+      const message =
+        error instanceof Error ? error.message : "Unable to reach YouTube search";
+      return res.status(502).json({ error: message });
+    }
+  });
+
+  app.get("/api/youtube/video/:id", async (req: Request, res: Response) => {
+    const id = String(req.params.id || "").trim();
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id)) {
+      return res.status(400).json({ error: "Invalid YouTube video ID" });
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8_000);
+    try {
+      const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(
+        `https://www.youtube.com/watch?v=${id}`,
+      )}&format=json`;
+      const resp = await fetch(oembedUrl, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!resp.ok) {
+        return res.json({
+          id,
+          title: `YouTube Video (${id})`,
+          channel: "YouTube",
+          thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+          duration: "",
+          views: "",
+          publishedTime: "",
+        });
+      }
+      const data = (await resp.json()) as {
+        title?: string;
+        author_name?: string;
+        author_url?: string;
+        thumbnail_url?: string;
+      };
+      return res.json({
+        id,
+        title: (data.title || `YouTube Video (${id})`).trim(),
+        channel: (data.author_name || "YouTube Creator").trim(),
+        channelUrl:
+          typeof data.author_url === "string" &&
+          data.author_url.startsWith("https://www.youtube.com/")
+            ? data.author_url
+            : undefined,
+        thumbnail: safeHttpsImageUrl(
+          data.thumbnail_url,
+          `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+        ),
+        duration: "",
+        views: "",
+        publishedTime: "",
+      });
+    } catch {
+      clearTimeout(timer);
+      return res.json({
+        id,
+        title: `YouTube Video (${id})`,
+        channel: "YouTube",
+        thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+        duration: "",
+        views: "",
+        publishedTime: "",
+      });
+    }
+  });
+
   app.post("/api/1v1/token", (_req: Request, res: Response) => {
     res.json({ token: null, handle: "Guest" });
   });

@@ -2215,28 +2215,74 @@ export function createApp() {
         },
       });
 
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: normalizedMessages,
-        config: {
-          systemInstruction:
-            "You are Vesper AI, a helpful, concise, friendly study, coding, and gaming assistant inside the Vesper web workspace. Keep answers clear, accurate, and easy to scan.",
-          temperature: 0.7,
-          maxOutputTokens: 2048,
-        },
-      });
+      const formatGeminiError = (err: unknown): string => {
+        const raw = err instanceof Error ? err.message : "Unable to reach Gemini AI";
+        const jsonStart = raw.indexOf("{");
+        if (jsonStart >= 0) {
+          try {
+            const parsed = JSON.parse(raw.slice(jsonStart)) as {
+              error?: { message?: string; status?: string; code?: number };
+              message?: string;
+            };
+            const cleanMsg = parsed?.error?.message || parsed?.message;
+            if (cleanMsg) return cleanMsg;
+          } catch {
+            // Keep raw message if not JSON
+          }
+        }
+        return raw;
+      };
 
-      const reply = (response.text || "").trim();
-      if (!reply) {
-        return res.status(502).json({
-          error: "No response generated. Please try rephrasing your prompt.",
-        });
+      const isTransientDemandError = (err: unknown): boolean => {
+        const txt = (err instanceof Error ? err.message : String(err || "")).toLowerCase();
+        return (
+          txt.includes("503") ||
+          txt.includes("429") ||
+          txt.includes("unavailable") ||
+          txt.includes("high demand") ||
+          txt.includes("overloaded") ||
+          txt.includes("resource_exhausted")
+        );
+      };
+
+      const candidateModels = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+      let lastError: unknown = null;
+
+      for (let i = 0; i < candidateModels.length; i++) {
+        const model = candidateModels[i];
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: normalizedMessages,
+            config: {
+              systemInstruction:
+                "You are Vesper AI, a helpful, concise, friendly study, coding, and gaming assistant inside the Vesper web workspace. Keep answers clear, accurate, and easy to scan.",
+              temperature: 0.7,
+              maxOutputTokens: 2048,
+            },
+          });
+
+          const reply = (response.text || "").trim();
+          if (reply) {
+            return res.json({
+              reply,
+              model,
+            });
+          }
+          lastError = new Error("No response generated. Please try rephrasing your prompt.");
+        } catch (err) {
+          lastError = err;
+          if (!isTransientDemandError(err)) {
+            break;
+          }
+          if (i < candidateModels.length - 1) {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+          }
+        }
       }
 
-      return res.json({
-        reply,
-        model: "gemini-4-hydrogen",
-      });
+      const statusCode = isTransientDemandError(lastError) ? 503 : 502;
+      return res.status(statusCode).json({ error: formatGeminiError(lastError) });
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Unable to reach Gemini AI";

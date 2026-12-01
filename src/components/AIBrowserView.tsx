@@ -131,28 +131,15 @@ export function AIBrowserView({
     scrollEndRef.current?.scrollIntoView({ behavior: lowEnd ? 'auto' : 'smooth' });
   }, [messages, loading, lowEnd]);
 
-  const sendMessage = async (rawText: string) => {
-    const prompt = rawText.trim();
-    if (!prompt || loading) return;
-
-    const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
-      role: 'user',
-      text: prompt,
-    };
-
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
-    setInput('');
+  const requestReply = async (historyToSend: ChatMessage[]) => {
     setError(null);
     setLoading(true);
-
     try {
       const resp = await fetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          messages: nextHistory.map((m) => ({ role: m.role, text: m.text })),
+          messages: historyToSend.map((m) => ({ role: m.role, text: m.text })),
         }),
       });
       const data = (await resp.json().catch(() => ({}))) as {
@@ -176,6 +163,27 @@ export function AIBrowserView({
     } finally {
       setLoading(false);
     }
+  };
+
+  const sendMessage = async (rawText: string) => {
+    const prompt = rawText.trim();
+    if (!prompt || loading) return;
+
+    const userMsg: ChatMessage = {
+      id: `u-${Date.now()}`,
+      role: 'user',
+      text: prompt,
+    };
+
+    const nextHistory = [...messages, userMsg];
+    setMessages(nextHistory);
+    setInput('');
+    await requestReply(nextHistory);
+  };
+
+  const retryLast = () => {
+    if (loading || messages.length === 0) return;
+    void requestReply(messages);
   };
 
   useEffect(() => {
@@ -206,7 +214,7 @@ export function AIBrowserView({
   };
 
   return (
-    <div className="relative z-10 mx-auto max-w-[1040px] px-3 sm:px-6 pt-1 pb-24 flex flex-col h-[calc(100vh-56px)]">
+    <div className="relative z-10 mx-auto max-w-[1040px] px-3 sm:px-6 pt-1 pb-24 flex flex-col h-[calc(100dvh-64px)]">
       {/* Header Bar */}
       <div className="flex items-center justify-between gap-3 px-4 py-2.5 mb-3 rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.84)] backdrop-blur-2xl shadow-lg">
         <div className="flex items-center gap-3 min-w-0">
@@ -348,9 +356,18 @@ export function AIBrowserView({
           {error && (
             <div
               role="alert"
-              className="rounded-xl border border-rose-400/30 bg-rose-500/12 px-4 py-3 text-xs text-rose-200"
+              className="rounded-xl border border-rose-400/30 bg-rose-500/12 px-4 py-3 text-xs text-rose-200 flex items-center justify-between gap-3"
             >
-              {error}
+              <span>{error}</span>
+              {messages.length > 0 && !loading && (
+                <button
+                  type="button"
+                  onClick={retryLast}
+                  className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium shrink-0 cursor-pointer"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           )}
 

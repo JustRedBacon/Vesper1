@@ -2290,28 +2290,28 @@ export function createApp() {
     }
   });
 
-  // 1d. Vesper Music API (Monochrome tracks.monochrome.st / HiFi mirrors + Audius + Deezer/iTunes fallbacks)
+  // 1d. Vesper Music API (Spotify-style catalog via Deezer, Audius, iTunes & YouTube full audio)
   interface NormalizedMusicTrack {
     id: string;
     title: string;
     artist: string;
     album: string;
+    albumId?: string;
     cover: string;
     duration: number;
-    provider: "monochrome" | "audius" | "deezer" | "itunes";
+    provider: "audius" | "deezer" | "itunes";
     streamUrl: string;
-    qualityLabel: string;
     isPreview?: boolean;
-    sourceUrl?: string;
   }
 
-  const MONOCHROME_HIFI_MIRRORS = [
-    "https://api.monochrome.tf",
-    "https://eu-central.monochrome.tf",
-    "https://us-west.monochrome.tf",
-    "https://arran.monochrome.tf",
-    "https://tidal.kinoplus.online",
-  ];
+  interface NormalizedMusicAlbum {
+    id: string;
+    title: string;
+    artist: string;
+    cover: string;
+    trackCount?: number;
+  }
+
   const AUDIUS_DISCOVERY_BASES = [
     "https://discoveryprovider.audius.co",
     "https://discoveryprovider2.audius.co",
@@ -2320,10 +2320,15 @@ export function createApp() {
     string,
     {
       tracks: NormalizedMusicTrack[];
-      monochromeReachable: boolean;
+      albums: NormalizedMusicAlbum[];
       at: number;
     }
   >();
+  let musicHomeCache: {
+    tracks: NormalizedMusicTrack[];
+    albums: NormalizedMusicAlbum[];
+    at: number;
+  } | null = null;
   const MUSIC_CACHE_TTL_MS = 5 * 60 * 1000;
 
   async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 4500): Promise<T | null> {
@@ -2346,114 +2351,35 @@ export function createApp() {
     }
   }
 
-  function tidalCoverUrl(coverUuid: unknown): string {
-    if (typeof coverUuid !== "string" || !coverUuid.trim()) return "";
-    const trimmed = coverUuid.trim();
-    if (trimmed.startsWith("https://")) return trimmed;
-    return `https://resources.tidal.com/images/${trimmed.replace(/-/g, "/")}/320x320.jpg`;
-  }
-
-  async function searchMonochromeTracks(query: string): Promise<{
-    tracks: NormalizedMusicTrack[];
-    reachable: boolean;
-  }> {
-    // 1. Primary Monochrome tracks API (tracks.monochrome.st)
-    const tracksData = await fetchJsonWithTimeout<{
-      tracks?: any[];
-    }>(`https://tracks.monochrome.st/search?q=${encodeURIComponent(query)}`, 3500);
-
-    if (tracksData && Array.isArray(tracksData.tracks)) {
-      const normalized = tracksData.tracks
-        .map((item): NormalizedMusicTrack | null => {
-          const trackId = String(item?.trackId || item?.id || "").trim();
-          const title = String(item?.title || "").trim();
-          if (!trackId || !title) return null;
-          const artist =
-            item?.artistNames?.[0] ||
-            item?.artists?.[0]?.name ||
-            item?.artists?.[0]?.displayName ||
-            "Unknown Artist";
-          const album =
-            item?.albumTitle ||
-            item?.releaseTitle ||
-            item?.release?.title ||
-            "Single";
-          const rawDur = Number(item?.duration || 0);
-          const duration = rawDur > 1000 ? Math.round(rawDur / 1000) : Math.round(rawDur);
-          const cover = safeHttpsImageUrl(item?.artwork || item?.cover);
-          return {
-            id: `mono:${trackId}`,
-            title,
-            artist: String(artist),
-            album: String(album),
-            cover,
-            duration: Number.isFinite(duration) ? duration : 0,
-            provider: "monochrome",
-            streamUrl: `/api/music/stream?provider=monochrome&id=${encodeURIComponent(trackId)}`,
-            qualityLabel: "Monochrome FLAC",
-            sourceUrl: `https://monochrome.tf`,
-          };
-        })
-        .filter((t): t is NormalizedMusicTrack => Boolean(t));
-
-      return { tracks: normalized.slice(0, 24), reachable: true };
-    }
-
-    // 2. Monochrome HiFi API mirrors fallback (probe concurrently so blocked mirrors never stall sequentially)
-    try {
-      const firstHit = await Promise.any(
-        MONOCHROME_HIFI_MIRRORS.map(async (mirror) => {
-          const hifiData = await fetchJsonWithTimeout<{
-            data?: { items?: any[] };
-            items?: any[];
-          }>(`${mirror}/search/?s=${encodeURIComponent(query)}`, 2800);
-          const rawItems = hifiData?.data?.items || hifiData?.items;
-          if (!Array.isArray(rawItems) || rawItems.length === 0) {
-            throw new Error("Empty mirror response");
-          }
-          return { mirror, rawItems };
-        }),
-      );
-
-      const normalized = firstHit.rawItems
-        .map((item): NormalizedMusicTrack | null => {
-          const id = String(item?.id || "").trim();
-          const title = String(item?.title || "").trim();
-          if (!id || !title) return null;
-          const artist =
-            item?.artist?.name ||
-            (Array.isArray(item?.artists)
-              ? item.artists.map((a: any) => a?.name).filter(Boolean).join(", ")
-              : "") ||
-            "Unknown Artist";
-          const album = item?.album?.title || "Single";
-          const cover = tidalCoverUrl(item?.album?.cover || item?.cover);
-          const duration = Math.round(Number(item?.duration || 0));
-          return {
-            id: `hifi:${id}`,
-            title,
-            artist,
-            album,
-            cover,
-            duration: Number.isFinite(duration) ? duration : 0,
-            provider: "monochrome",
-            streamUrl: `/api/music/stream?provider=hifi&id=${encodeURIComponent(id)}&host=${encodeURIComponent(firstHit.mirror)}`,
-            qualityLabel: "Monochrome Hi-Fi",
-            sourceUrl: "https://monochrome.tf",
-          };
-        })
-        .filter((t): t is NormalizedMusicTrack => Boolean(t));
-
-      return { tracks: normalized.slice(0, 24), reachable: true };
-    } catch {
-      return { tracks: [], reachable: false };
-    }
+  function normalizeDeezerTrack(item: any, fallbackAlbum?: { id?: string; title?: string; cover?: string }): NormalizedMusicTrack | null {
+    const id = String(item?.id || "").trim();
+    const title = String(item?.title_short || item?.title || "").trim();
+    if (!id || !title) return null;
+    const artist = String(item?.artist?.name || "Unknown Artist");
+    const cover = safeHttpsImageUrl(
+      item?.album?.cover_big ||
+        item?.album?.cover_medium ||
+        item?.album?.cover ||
+        fallbackAlbum?.cover,
+    );
+    return {
+      id: `deezer:${id}`,
+      title,
+      artist,
+      album: String(item?.album?.title || fallbackAlbum?.title || "Single"),
+      albumId: item?.album?.id ? String(item.album.id) : fallbackAlbum?.id,
+      cover,
+      duration: Math.round(Number(item?.duration || 0)),
+      provider: "deezer",
+      streamUrl: `/api/music/stream?provider=deezer&id=${encodeURIComponent(id)}`,
+      isPreview: true,
+    };
   }
 
   async function searchAudiusTracks(query: string): Promise<NormalizedMusicTrack[]> {
     for (const base of AUDIUS_DISCOVERY_BASES) {
       const data = await fetchJsonWithTimeout<{ data?: any[] }>(
-        `${base}/v1/tracks/search?query=${encodeURIComponent(query)}&limit=14&app_name=vesper`,
+        `${base}/v1/tracks/search?query=${encodeURIComponent(query)}&limit=10&app_name=vesper`,
         4500,
       );
       if (data && Array.isArray(data.data) && data.data.length > 0) {
@@ -2471,13 +2397,11 @@ export function createApp() {
               id: `audius:${id}`,
               title,
               artist,
-              album: String(t?.genre || "Audius"),
+              album: String(t?.genre || "Single"),
               cover,
               duration: Number.isFinite(duration) ? duration : 0,
               provider: "audius",
               streamUrl: `/api/music/stream?provider=audius&id=${encodeURIComponent(id)}`,
-              qualityLabel: "Full Stream",
-              sourceUrl: t?.permalink ? `https://audius.co${t.permalink}` : undefined,
             };
           })
           .filter((t): t is NormalizedMusicTrack => Boolean(t));
@@ -2486,10 +2410,17 @@ export function createApp() {
     return [];
   }
 
-  async function searchDeezerAndItunesTracks(query: string): Promise<NormalizedMusicTrack[]> {
-    const [deezerData, itunesData] = await Promise.all([
+  async function searchCatalogMusic(query: string): Promise<{
+    tracks: NormalizedMusicTrack[];
+    albums: NormalizedMusicAlbum[];
+  }> {
+    const [deezerData, deezerAlbumsData, itunesData] = await Promise.all([
       fetchJsonWithTimeout<{ data?: any[] }>(
-        `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=16`,
+        `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=20`,
+        4500,
+      ),
+      fetchJsonWithTimeout<{ data?: any[] }>(
+        `https://api.deezer.com/search/album?q=${encodeURIComponent(query)}&limit=8`,
         4500,
       ),
       fetchJsonWithTimeout<{ results?: any[] }>(
@@ -2499,30 +2430,16 @@ export function createApp() {
     ]);
 
     const seen = new Set<string>();
-    const combined: NormalizedMusicTrack[] = [];
+    const tracks: NormalizedMusicTrack[] = [];
 
     if (deezerData && Array.isArray(deezerData.data)) {
       for (const item of deezerData.data) {
-        const id = String(item?.id || "").trim();
-        const title = String(item?.title_short || item?.title || "").trim();
-        if (!id || !title) continue;
-        const artist = String(item?.artist?.name || "Unknown Artist");
-        const dedupeKey = `${title.toLowerCase()}::${artist.toLowerCase()}`;
+        const norm = normalizeDeezerTrack(item);
+        if (!norm) continue;
+        const dedupeKey = `${norm.title.toLowerCase()}::${norm.artist.toLowerCase()}`;
         if (seen.has(dedupeKey)) continue;
         seen.add(dedupeKey);
-        combined.push({
-          id: `deezer:${id}`,
-          title,
-          artist,
-          album: String(item?.album?.title || "Single"),
-          cover: safeHttpsImageUrl(item?.album?.cover_medium || item?.album?.cover),
-          duration: Math.round(Number(item?.duration || 0)),
-          provider: "deezer",
-          streamUrl: `/api/music/stream?provider=deezer&id=${encodeURIComponent(id)}`,
-          qualityLabel: "30s Preview · Full Audio",
-          isPreview: true,
-          sourceUrl: typeof item?.link === "string" ? item.link : undefined,
-        });
+        tracks.push(norm);
       }
     }
 
@@ -2535,8 +2452,8 @@ export function createApp() {
         const dedupeKey = `${title.toLowerCase()}::${artist.toLowerCase()}`;
         if (seen.has(dedupeKey)) continue;
         seen.add(dedupeKey);
-        const rawArt = String(item?.artworkUrl100 || "").replace("100x100bb", "300x300bb");
-        combined.push({
+        const rawArt = String(item?.artworkUrl100 || "").replace("100x100bb", "400x400bb");
+        tracks.push({
           id: `itunes:${id}`,
           title,
           artist,
@@ -2545,18 +2462,110 @@ export function createApp() {
           duration: Math.round(Number(item?.trackTimeMillis || 0) / 1000),
           provider: "itunes",
           streamUrl: safeHttpsImageUrl(item?.previewUrl),
-          qualityLabel: "30s Preview · Full Audio",
           isPreview: true,
         });
       }
     }
 
-    return combined.slice(0, 20);
+    const albums: NormalizedMusicAlbum[] = [];
+    if (deezerAlbumsData && Array.isArray(deezerAlbumsData.data)) {
+      for (const a of deezerAlbumsData.data) {
+        const id = String(a?.id || "").trim();
+        const title = String(a?.title || "").trim();
+        if (!id || !title) continue;
+        albums.push({
+          id,
+          title,
+          artist: String(a?.artist?.name || "Artist"),
+          cover: safeHttpsImageUrl(a?.cover_big || a?.cover_medium || a?.cover),
+          trackCount: typeof a?.nb_tracks === "number" ? a.nb_tracks : undefined,
+        });
+      }
+    }
+
+    return { tracks: tracks.slice(0, 24), albums: albums.slice(0, 8) };
   }
+
+  app.get("/api/music/home", async (_req: Request, res: Response) => {
+    if (musicHomeCache && Date.now() - musicHomeCache.at < MUSIC_CACHE_TTL_MS) {
+      return res.json({
+        tracks: musicHomeCache.tracks,
+        albums: musicHomeCache.albums,
+      });
+    }
+
+    try {
+      const chart = await fetchJsonWithTimeout<{
+        tracks?: { data?: any[] };
+        albums?: { data?: any[] };
+      }>("https://api.deezer.com/chart/0?limit=16", 5000);
+
+      const tracks = (chart?.tracks?.data || [])
+        .map((item) => normalizeDeezerTrack(item))
+        .filter((t): t is NormalizedMusicTrack => Boolean(t));
+
+      const albums: NormalizedMusicAlbum[] = (chart?.albums?.data || [])
+        .map((a): NormalizedMusicAlbum | null => {
+          const id = String(a?.id || "").trim();
+          const title = String(a?.title || "").trim();
+          if (!id || !title) return null;
+          return {
+            id,
+            title,
+            artist: String(a?.artist?.name || "Artist"),
+            cover: safeHttpsImageUrl(a?.cover_big || a?.cover_medium || a?.cover),
+            trackCount: typeof a?.nb_tracks === "number" ? a.nb_tracks : undefined,
+          };
+        })
+        .filter((a): a is NormalizedMusicAlbum => Boolean(a));
+
+      if (tracks.length > 0 || albums.length > 0) {
+        musicHomeCache = { tracks, albums, at: Date.now() };
+      }
+
+      return res.json({ tracks, albums });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Unable to load music charts";
+      return res.status(502).json({ error: message });
+    }
+  });
+
+  app.get("/api/music/album/:id", async (req: Request, res: Response) => {
+    const id = String(req.params.id || "").trim();
+    if (!/^\d{1,18}$/.test(id)) {
+      return res.status(400).json({ error: "Invalid album ID" });
+    }
+    const albumData = await fetchJsonWithTimeout<any>(
+      `https://api.deezer.com/album/${encodeURIComponent(id)}`,
+      5000,
+    );
+    if (!albumData || albumData.error || !albumData.title) {
+      return res.status(404).json({ error: "Album not found" });
+    }
+    const cover = safeHttpsImageUrl(
+      albumData.cover_big || albumData.cover_medium || albumData.cover,
+    );
+    const album: NormalizedMusicAlbum = {
+      id: String(albumData.id),
+      title: String(albumData.title),
+      artist: String(albumData.artist?.name || "Artist"),
+      cover,
+      trackCount: typeof albumData.nb_tracks === "number" ? albumData.nb_tracks : undefined,
+    };
+    const rawTracks = Array.isArray(albumData.tracks?.data) ? albumData.tracks.data : [];
+    const tracks = rawTracks
+      .map((item: any) =>
+        normalizeDeezerTrack(item, { id: album.id, title: album.title, cover }),
+      )
+      .filter((t: NormalizedMusicTrack | null): t is NormalizedMusicTrack => Boolean(t));
+
+    return res.json({ album, tracks });
+  });
 
   app.get("/api/music/search", async (req: Request, res: Response) => {
     const rawQuery = typeof req.query.q === "string" ? req.query.q.trim() : "";
-    const query = rawQuery.slice(0, 120) || "top hits 2026";
+    const query = rawQuery.slice(0, 120) || "today's top hits";
     const cacheKey = query.toLowerCase();
 
     const cached = musicSearchCache.get(cacheKey);
@@ -2564,41 +2573,34 @@ export function createApp() {
       return res.json({
         query,
         tracks: cached.tracks,
-        monochromeReachable: cached.monochromeReachable,
+        albums: cached.albums,
       });
     }
 
     try {
-      const [monoResult, audiusTracks, catalogTracks] = await Promise.all([
-        searchMonochromeTracks(query),
+      const [catalog, audiusTracks] = await Promise.all([
+        searchCatalogMusic(query),
         searchAudiusTracks(query),
-        searchDeezerAndItunesTracks(query),
       ]);
 
       const merged: NormalizedMusicTrack[] = [];
       const seen = new Set<string>();
-      const pushUnique = (list: NormalizedMusicTrack[]) => {
-        for (const t of list) {
-          const key = `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          merged.push(t);
-        }
-      };
-
-      pushUnique(monoResult.tracks);
-      pushUnique(catalogTracks);
-      pushUnique(audiusTracks);
+      for (const t of [...catalog.tracks, ...audiusTracks]) {
+        const key = `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(t);
+      }
 
       const finalTracks = merged.slice(0, 30);
       if (musicSearchCache.size >= 80) {
         const oldest = musicSearchCache.keys().next().value;
         if (oldest) musicSearchCache.delete(oldest);
       }
-      if (finalTracks.length > 0) {
+      if (finalTracks.length > 0 || catalog.albums.length > 0) {
         musicSearchCache.set(cacheKey, {
           tracks: finalTracks,
-          monochromeReachable: monoResult.reachable,
+          albums: catalog.albums,
           at: Date.now(),
         });
       }
@@ -2606,7 +2608,7 @@ export function createApp() {
       return res.json({
         query,
         tracks: finalTracks,
-        monochromeReachable: monoResult.reachable,
+        albums: catalog.albums,
       });
     } catch (error) {
       const message =
@@ -2623,35 +2625,10 @@ export function createApp() {
     }
 
     let targetStreamUrl = "";
-    let fallbackMime = "audio/mpeg";
+    const fallbackMime = "audio/mpeg";
 
-    if (provider === "monochrome") {
-      targetStreamUrl = `https://tracks.monochrome.st/track/${encodeURIComponent(id)}`;
-      fallbackMime = "audio/flac";
-    } else if (provider === "hifi") {
-      const rawHost = String(req.query.host || "").trim();
-      const allowedMirror = MONOCHROME_HIFI_MIRRORS.find((m) => m === rawHost) || MONOCHROME_HIFI_MIRRORS[0];
-      const info = await fetchJsonWithTimeout<{
-        data?: { manifest?: string; manifestMimeType?: string };
-        manifest?: string;
-      }>(`${allowedMirror}/track/?id=${encodeURIComponent(id)}&quality=HIGH`, 5000);
-      const manifestB64 = info?.data?.manifest || info?.manifest || "";
-      if (manifestB64) {
-        try {
-          const decoded = JSON.parse(
-            Buffer.from(manifestB64, "base64").toString("utf8"),
-          ) as { urls?: string[]; mimeType?: string };
-          if (Array.isArray(decoded.urls) && typeof decoded.urls[0] === "string") {
-            targetStreamUrl = decoded.urls[0];
-            if (decoded.mimeType) fallbackMime = decoded.mimeType;
-          }
-        } catch {
-          // Ignore manifest decode error
-        }
-      }
-    } else if (provider === "audius") {
+    if (provider === "audius") {
       targetStreamUrl = `${AUDIUS_DISCOVERY_BASES[0]}/v1/tracks/${encodeURIComponent(id)}/stream?app_name=vesper`;
-      fallbackMime = "audio/mpeg";
     } else if (provider === "deezer") {
       const deezerTrack = await fetchJsonWithTimeout<{ preview?: string }>(
         `https://api.deezer.com/track/${encodeURIComponent(id)}`,
@@ -2659,7 +2636,6 @@ export function createApp() {
       );
       if (deezerTrack?.preview && deezerTrack.preview.startsWith("https://")) {
         targetStreamUrl = deezerTrack.preview;
-        fallbackMime = "audio/mpeg";
       }
     }
 

@@ -199,7 +199,7 @@ export function GameTabPlayer({
       {/* Compact Game Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 sm:px-4 py-2 mb-2.5 rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.84)] backdrop-blur-2xl shadow-lg">
         <div className="flex items-center gap-3 min-w-0">
-          {!imgErr ? (
+          {game.image && !imgErr ? (
             <img
               src={game.image}
               alt=""
@@ -360,7 +360,7 @@ export function GameTabPlayer({
                       'radial-gradient(circle at 55% 35%, var(--vesper-bg-top) 0%, var(--vesper-bg-mid) 55%, var(--vesper-bg-deep) 100%)',
                   }}
                 >
-                  {!lowEnd && !imgErr && (
+                  {!lowEnd && game.image && !imgErr && (
                     <img
                       src={game.image}
                       alt=""
@@ -379,7 +379,7 @@ export function GameTabPlayer({
                     className="relative w-full max-w-[340px] rounded-2xl border border-white/[0.14] bg-[rgb(var(--vesper-surface-rgb)/0.92)] backdrop-blur-2xl p-6 shadow-2xl flex flex-col items-center"
                   >
                     <div className="w-28 h-28 rounded-2xl overflow-hidden bg-white/[0.08] border border-white/[0.18] mb-4 flex items-center justify-center shadow-xl">
-                      {!imgErr ? (
+                      {game.image && !imgErr ? (
                         <img
                           src={game.image}
                           alt={`${game.name} cover`}

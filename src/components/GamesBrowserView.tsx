@@ -222,7 +222,7 @@ export function GamesBrowserView({
           transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
           className="relative rounded-2xl border border-white/[0.12] bg-[rgb(var(--vesper-surface-rgb)/0.86)] overflow-hidden mb-6 shadow-2xl"
         >
-          {!lowEnd && !failedImages[spotlightGame.game.slug] && (
+          {!lowEnd && spotlightGame.game.image && !failedImages[spotlightGame.game.slug] && (
             <img
               src={spotlightGame.game.image}
               alt=""
@@ -244,7 +244,7 @@ export function GamesBrowserView({
           <div className="relative flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5 p-5 sm:p-6">
             <div className="flex items-center gap-4 min-w-0">
               <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden bg-white/[0.06] border border-white/[0.16] shrink-0 shadow-xl">
-                {!failedImages[spotlightGame.game.slug] ? (
+                {spotlightGame.game.image && !failedImages[spotlightGame.game.slug] ? (
                   <img
                     src={spotlightGame.game.image}
                     alt={spotlightGame.game.name}
@@ -398,7 +398,7 @@ export function GamesBrowserView({
               return (
                 <article
                   key={game.slug}
-                  className="group relative flex flex-col rounded-2xl border border-white/[0.09] bg-[rgb(var(--vesper-surface-rgb)/0.9)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.98)] hover:border-white/[0.24] hover:-translate-y-0.5 overflow-hidden transition-[transform,colors] duration-150 shadow-md"
+                  className="group relative flex flex-col rounded-2xl border border-white/[0.09] bg-[rgb(var(--vesper-surface-rgb)/0.9)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.98)] hover:border-[rgb(var(--vesper-glow-rgb)/0.38)] hover:-translate-y-0.5 overflow-hidden transition-[transform,colors] duration-150 vesper-glass-panel"
                 >
                   <button
                     type="button"
@@ -406,7 +406,7 @@ export function GamesBrowserView({
                     className="flex flex-col flex-1 text-left cursor-pointer"
                   >
                     <div className="relative aspect-[4/3] w-full bg-white/[0.04] overflow-hidden border-b border-white/[0.06]">
-                      {!failedImages[game.slug] ? (
+                      {game.image && !failedImages[game.slug] ? (
                         <img
                           src={game.image}
                           alt={game.name}
@@ -419,9 +419,9 @@ export function GamesBrowserView({
                           className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
                         />
                       ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center">
-                          <Gamepad2 className="w-7 h-7 text-[#9e9bb8] mb-2" aria-hidden="true" />
-                          <span className="text-xs font-medium text-[#cbc7e3] line-clamp-2">
+                        <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center bg-gradient-to-br from-[rgb(var(--vesper-glow-rgb)/0.14)] via-transparent to-black/30">
+                          <Gamepad2 className="w-7 h-7 text-[var(--vesper-accent)] mb-2" aria-hidden="true" />
+                          <span className="text-xs font-medium text-[#d4d0ea] line-clamp-2">
                             {game.name}
                           </span>
                         </div>

@@ -336,6 +336,145 @@ async function getRawCatalog(): Promise<Raw55GmsEntry[]> {
   }
 }
 
+const SELENITE_RAW_BASE =
+  "https://raw.githubusercontent.com/selenite-cc/selenite-old/main";
+const CHILIBOWL_RAW_BASE =
+  "https://raw.githubusercontent.com/CBGamesdev/chilibowlflash/main";
+
+const OFFLINE_FLASH_GAMES: { file: string; name: string }[] = [
+  { file: "2048.swf", name: "2048 Flash" },
+  { file: "Chess3.swf", name: "Chess 3" },
+  { file: "Doom.swf", name: "Doom" },
+  { file: "DuckLife.swf", name: "Duck Life" },
+  { file: "DuckLife2.swf", name: "Duck Life 2" },
+  { file: "DuckLife3.swf", name: "Duck Life 3" },
+  { file: "DuckLife4.swf", name: "Duck Life 4" },
+  { file: "EarnToDie-2012-2.swf", name: "Earn to Die 2012 Part 2" },
+  { file: "EarnToDie-2012.swf", name: "Earn to Die 2012" },
+  { file: "EarnToDie.swf", name: "Earn to Die" },
+  { file: "EarnToDie2.swf", name: "Earn to Die 2" },
+  { file: "FireboyWatergirl-CrystalTemple.swf", name: "Fireboy and Watergirl: Crystal Temple" },
+  { file: "FireboyWatergirl-ForestTemple.swf", name: "Fireboy and Watergirl: Forest Temple" },
+  { file: "FireboyWatergirl-IceTemple.swf", name: "Fireboy and Watergirl: Ice Temple" },
+  { file: "FireboyWatergirl-LightTemple.swf", name: "Fireboy and Watergirl: Light Temple" },
+  { file: "Minicraft.swf", name: "Minicraft" },
+  { file: "NyanCat-LostInSpace.swf", name: "Nyan Cat: Lost in Space" },
+  { file: "PACMAN.swf", name: "Pac-Man" },
+  { file: "Run.swf", name: "Run" },
+  { file: "Run2.swf", name: "Run 2" },
+  { file: "Run3.swf", name: "Run 3" },
+  { file: "Tetris.swf", name: "Tetris" },
+];
+
+const ELLIEEET_FLASH_GAMES: { file: string; name: string }[] = [
+  { file: "alien_hominid.swf", name: "Alien Hominid" },
+  { file: "bitey1.swf", name: "Brackenwood: Bitey" },
+  { file: "flyguy.swf", name: "Fly Guy" },
+  { file: "marvin_spectrum.swf", name: "Marvin Spectrum" },
+  { file: "saturday_morning_watchmen.swf", name: "Saturday Morning Watchmen" },
+  { file: "synj1.swf", name: "Synj 1" },
+  { file: "synj2.swf", name: "Synj 2" },
+  { file: "wasted_sky.swf", name: "Wasted Sky" },
+];
+
+function canonicalGameKey(rawName: string): string {
+  const cleaned = rawName
+    .replace(/&amp;/gi, " and ")
+    .replace(/&#39;|&apos;/gi, "")
+    .toLowerCase()
+    .replace(/\((flash|html5?|ruffle|web|old|new|remastered)\)/gi, " ")
+    .replace(/['’`]/g, "")
+    .replace(/^the\s+/i, "")
+    .replace(/&/g, " and ")
+    .replace(/\./g, " ")
+    .replace(/[_-]+/g, " ")
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const aliases: Record<string, string> = {
+    "bloons tower defense": "bloonstd",
+    "bloons tower defense 1": "bloonstd",
+    btd: "bloonstd",
+    "moto x3m 2": "motox3m2",
+    "moto x3m 3": "motox3m3",
+    "moto x3m 4 winter": "motox3mwinter",
+    "moto x3m 5 pool party": "motox3mpoolparty",
+    "moto x3m 6 spooky land": "motox3mspooky",
+    "moto x3m spooky land": "motox3mspooky",
+    fnaf: "fivenightsatfreddys",
+    "fnaf 1": "fivenightsatfreddys",
+    "fnaf 2": "fivenightsatfreddys2",
+    "fnaf 3": "fivenightsatfreddys3",
+    "fnaf 4": "fivenightsatfreddys4",
+    adofai: "adanceoffireandice",
+  };
+  const resolved = (aliases[cleaned] || cleaned).replace(/\s+/g, "");
+  return aliases[resolved] || resolved;
+}
+
+async function fetchSeleniteEntries(): Promise<
+  Array<{ name: string; image: string; directory: string }>
+> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const resp = await fetch(`${SELENITE_RAW_BASE}/games.json`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    return Array.isArray(data)
+      ? data.filter(
+          (x) =>
+            x &&
+            typeof x.name === "string" &&
+            typeof x.directory === "string" &&
+            !x.directory.includes(".."),
+        )
+      : [];
+  } catch {
+    clearTimeout(timer);
+    return [];
+  }
+}
+
+async function fetchChilibowlEntries(): Promise<
+  Array<{ name: string; href: string }>
+> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const resp = await fetch(`${CHILIBOWL_RAW_BASE}/index.html`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return [];
+    const html = await resp.text();
+    const out: Array<{ name: string; href: string }> = [];
+    for (const m of html.matchAll(/<a\s+href="([^"]+)"[^>]*>([^<]+)<\/a>/gi)) {
+      const href = (m[1] || "").trim().replace(/^\/+/, "");
+      const name = (m[2] || "").replace(/\s+/g, " ").trim();
+      if (
+        !href ||
+        !name ||
+        href.includes("..") ||
+        /^https?:/i.test(href) ||
+        /^mailto:/i.test(href) ||
+        /credits\.html|mediamisc|github/i.test(href)
+      ) {
+        continue;
+      }
+      out.push({ name, href });
+    }
+    return out;
+  } catch {
+    clearTimeout(timer);
+    return [];
+  }
+}
+
 async function getCatalog(): Promise<NormalizedGame[]> {
   const now = Date.now();
   if (normalizedCache && now - normalizedCache.fetchedAt < CATALOG_TTL_MS) {
@@ -345,10 +484,41 @@ async function getCatalog(): Promise<NormalizedGame[]> {
     }));
   }
 
-  const rawList = await getRawCatalog();
+  const [rawListRes, seleniteRes, chilibowlRes] = await Promise.allSettled([
+    getRawCatalog(),
+    fetchSeleniteEntries(),
+    fetchChilibowlEntries(),
+  ]);
+
+  const rawList = rawListRes.status === "fulfilled" ? rawListRes.value : [];
+  const seleniteList = seleniteRes.status === "fulfilled" ? seleniteRes.value : [];
+  const chilibowlList = chilibowlRes.status === "fulfilled" ? chilibowlRes.value : [];
+
   const seenSlugs = new Set<string>();
+  const seenKeys = new Set<string>();
   const normalized: NormalizedGame[] = [];
 
+  const registerGame = (entry: Omit<NormalizedGame, "plays">): boolean => {
+    const cleanName = entry.name.trim();
+    if (!cleanName) return false;
+    const canon = canonicalGameKey(cleanName);
+    if (!canon || seenKeys.has(canon)) return false;
+
+    const baseSlug = slugify(cleanName);
+    if (seenSlugs.has(baseSlug)) return false;
+
+    seenKeys.add(canon);
+    seenSlugs.add(baseSlug);
+    normalized.push({
+      ...entry,
+      slug: baseSlug,
+      name: cleanName,
+      plays: playStats[baseSlug] || 0,
+    });
+    return true;
+  };
+
+  // 1. Primary 55GMS curated catalog
   for (const raw of rawList) {
     if (!raw?.name) continue;
     if (
@@ -362,15 +532,8 @@ async function getCatalog(): Promise<NormalizedGame[]> {
     if (!resolved.playUrl && !resolved.externalUrl) continue;
 
     const baseSlug = slugify(raw.name);
-    let uniqueSlug = baseSlug;
-    let suffix = 2;
-    while (seenSlugs.has(uniqueSlug)) {
-      uniqueSlug = `${baseSlug}-${suffix++}`;
-    }
-    seenSlugs.add(uniqueSlug);
-
-    normalized.push({
-      slug: uniqueSlug,
+    registerGame({
+      slug: baseSlug,
       name: raw.name.trim(),
       author: (raw.author || "Arcade Archive").trim(),
       category: classifyGame(raw.name, resolved.folder),
@@ -381,10 +544,80 @@ async function getCatalog(): Promise<NormalizedGame[]> {
       preview: raw.preview,
       playUrl: resolved.playUrl,
       folder: resolved.folder,
-      featured: FEATURED_SLUGS.has(uniqueSlug),
+      featured: FEATURED_SLUGS.has(baseSlug),
       isExternal: resolved.isExternal,
       externalUrl: resolved.externalUrl,
-      plays: playStats[uniqueSlug] || 0,
+    });
+  }
+
+  // 2. selenite-cc/selenite-old (deduplicated)
+  for (const item of seleniteList) {
+    const dir = item.directory.replace(/^\/+|\/+$/g, "");
+    if (!dir) continue;
+    const imgRel =
+      typeof item.image === "string" && item.image.trim()
+        ? item.image.replace(/^\/+/, "")
+        : "";
+    registerGame({
+      slug: slugify(item.name),
+      name: item.name,
+      author: "Selenite Archive",
+      category: classifyGame(item.name, dir),
+      image: imgRel ? `/_selenite/${dir}/${imgRel}` : "",
+      playUrl: `/_selenite/${dir}/index.html`,
+      folder: dir,
+      featured: false,
+      isExternal: false,
+    });
+  }
+
+  // 3. CBGamesdev/chilibowlflash (HTML, Ruffle Flash, GBA/N64/SNES/DS - deduplicated)
+  for (const item of chilibowlList) {
+    const cleanHref = item.href.replace(/^\/+/, "");
+    const isSwf = /\.swf$/i.test(cleanHref);
+    const playUrl = isSwf
+      ? `/api/flash-player?src=${encodeURIComponent(`/_chilibowl/${cleanHref}`)}&title=${encodeURIComponent(item.name)}`
+      : `/_chilibowl/${cleanHref}`;
+    registerGame({
+      slug: slugify(item.name),
+      name: item.name,
+      author: "ChiliBowl Flash",
+      category: classifyGame(item.name, cleanHref),
+      image: "",
+      playUrl,
+      folder: cleanHref.split("/")[0] || slugify(item.name),
+      featured: false,
+      isExternal: false,
+    });
+  }
+
+  // 4. Steve-Tech/Offline-Flash-Games (Ruffle SWF archive - deduplicated)
+  for (const swf of OFFLINE_FLASH_GAMES) {
+    registerGame({
+      slug: slugify(swf.name),
+      name: swf.name,
+      author: "Flash Archive",
+      category: classifyGame(swf.name, swf.file),
+      image: "",
+      playUrl: `/api/flash-player?src=${encodeURIComponent(`/_flash/${swf.file}`)}&title=${encodeURIComponent(swf.name)}`,
+      folder: "flash",
+      featured: false,
+      isExternal: false,
+    });
+  }
+
+  // 5. ellieeet123/ellieeet123.github.io (Ruffle SWF classics - deduplicated)
+  for (const swf of ELLIEEET_FLASH_GAMES) {
+    registerGame({
+      slug: slugify(swf.name),
+      name: swf.name,
+      author: "Ellieeet Archive",
+      category: classifyGame(swf.name, swf.file),
+      image: "",
+      playUrl: `/api/flash-player?src=${encodeURIComponent(`/_ellieeet/ruffle-demo/swfs/${swf.file}`)}&title=${encodeURIComponent(swf.name)}`,
+      folder: "ellieeet",
+      featured: false,
+      isExternal: false,
     });
   }
 
@@ -1341,6 +1574,208 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
   return out;
 }
 
+function escapeSearchHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function decodeHtmlEntitiesQuick(str: string): string {
+  return str
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#183;|&middot;/gi, "·")
+    .replace(/&#(\d+);/g, (_m, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+    });
+}
+
+function unwrapSearchRedirectHref(rawHref: string): string {
+  const unescaped = rawHref.replace(/&amp;/gi, "&").trim();
+  try {
+    const parsed = new URL(unescaped);
+    if (parsed.hostname.endsWith("bing.com") && parsed.pathname.startsWith("/ck/a")) {
+      const b64 = parsed.searchParams.get("u");
+      if (b64 && b64.startsWith("a1")) {
+        const norm = b64.slice(2).replace(/-/g, "+").replace(/_/g, "/");
+        const decoded = Buffer.from(norm, "base64").toString("utf8");
+        if (/^https?:\/\//i.test(decoded)) {
+          return decoded;
+        }
+      }
+    }
+    if (
+      parsed.hostname.endsWith("duckduckgo.com") &&
+      parsed.pathname.startsWith("/l/")
+    ) {
+      const uddg = parsed.searchParams.get("uddg");
+      if (uddg && /^https?:\/\//i.test(uddg)) {
+        return uddg;
+      }
+    }
+  } catch {
+    // Keep original if parsing fails
+  }
+  return unescaped;
+}
+
+interface FallbackSearchResult {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+async function fetchFallbackSearchResults(
+  query: string,
+  signal?: AbortSignal,
+): Promise<FallbackSearchResult[]> {
+  const results: FallbackSearchResult[] = [];
+
+  // 1. Try Bing Web Search HTML
+  try {
+    const resp = await fetch(
+      `https://www.bing.com/search?q=${encodeURIComponent(query)}`,
+      {
+        headers: {
+          "user-agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          "accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+          "accept-language": "en-US,en;q=0.9",
+        },
+        signal,
+      },
+    );
+    if (resp.ok) {
+      const html = await resp.text();
+      for (const m of html.matchAll(/<li class="b_algo"[\s\S]*?<\/li>/gi)) {
+        const block = m[0];
+        const linkMatch = block.match(
+          /<h2[^>]*>[\s\S]*?<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i,
+        );
+        if (!linkMatch) continue;
+        const url = unwrapSearchRedirectHref(linkMatch[1]);
+        if (!/^https?:\/\//i.test(url)) continue;
+        const title = decodeHtmlEntitiesQuick(
+          linkMatch[2].replace(/<[^>]+>/g, "").trim(),
+        );
+        if (!title) continue;
+        const snipMatch =
+          block.match(/<div class="b_caption"[^>]*>[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/i) ||
+          block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+        const snippet = snipMatch
+          ? decodeHtmlEntitiesQuick(snipMatch[1].replace(/<[^>]+>/g, "").trim())
+          : "";
+        results.push({ title, url, snippet });
+        if (results.length >= 12) break;
+      }
+    }
+  } catch {
+    // Fall through to Wikipedia API fallback
+  }
+
+  if (results.length > 0) return results;
+
+  // 2. Wikipedia OpenSearch / Query API fallback
+  try {
+    const resp = await fetch(
+      `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=10&format=json`,
+      {
+        headers: {
+          "user-agent": "VesperWorkspace/2.0 (Browser Search Fallback)",
+          "accept": "application/json",
+        },
+        signal,
+      },
+    );
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        query?: {
+          search?: Array<{ title?: string; snippet?: string; pageid?: number }>;
+        };
+      };
+      for (const item of data.query?.search || []) {
+        if (!item.title) continue;
+        results.push({
+          title: item.title,
+          url: `https://en.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/\s+/g, "_"))}`,
+          snippet: decodeHtmlEntitiesQuick(
+            String(item.snippet || "").replace(/<[^>]+>/g, "").trim(),
+          ),
+        });
+      }
+    }
+  } catch {
+    // Return whatever results exist
+  }
+
+  return results;
+}
+
+function renderFallbackSearchHtml(
+  query: string,
+  results: FallbackSearchResult[],
+): string {
+  const safeQuery = escapeSearchHtml(query);
+  const cards = results
+    .map((item) => {
+      let displayHost = item.url;
+      try {
+        const u = new URL(item.url);
+        displayHost = `${u.hostname.replace(/^www\./, "")}${u.pathname !== "/" ? u.pathname : ""}`;
+      } catch {
+        // Keep raw URL
+      }
+      return `<article class="res"><a class="title" href="${escapeSearchHtml(item.url)}">${escapeSearchHtml(item.title)}</a><div class="url">${escapeSearchHtml(displayHost)}</div>${item.snippet ? `<p class="snip">${escapeSearchHtml(item.snippet)}</p>` : ""}</article>`;
+    })
+    .join("");
+
+  const bodySection = !query
+    ? `<div class="empty"><h2>Web Search</h2><p>Enter any query above to search the web privately through Vesper.</p></div>`
+    : results.length > 0
+      ? `<div class="meta">Showing ${results.length} results for &ldquo;${safeQuery}&rdquo;</div>${cards}`
+      : `<div class="empty"><h2>No results for &ldquo;${safeQuery}&rdquo;</h2><p>Try a different search term or enter a full website URL like wikipedia.org in the address bar.</p></div>`;
+
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${safeQuery ? `${safeQuery} - Search` : "Web Search"}</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;background:#100f1a;color:#eceaf8;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.5}
+  .top{position:sticky;top:0;z-index:10;background:rgba(20,18,32,.94);backdrop-filter:blur(12px);border-bottom:1px solid rgba(255,255,255,.09);padding:14px 20px}
+  .wrap{max-width:760px;margin:0 auto}
+  form{display:flex;gap:8px;max-width:760px;margin:0 auto}
+  input{flex:1;height:40px;padding:0 14px;border-radius:999px;border:1px solid rgba(255,255,255,.15);background:rgba(255,255,255,.06);color:#fff;font-size:14px;outline:none}
+  input:focus{border-color:#a78bfa}
+  button{height:40px;padding:0 18px;border-radius:999px;border:1px solid rgba(167,139,250,.4);background:rgba(167,139,250,.24);color:#fff;font-size:13px;font-weight:600;cursor:pointer}
+  button:hover{background:rgba(167,139,250,.36)}
+  main{max-width:760px;margin:0 auto;padding:22px 20px 60px}
+  .meta{font-size:12px;color:#9e9bb8;margin-bottom:16px}
+  .res{padding:14px 16px;margin-bottom:12px;border-radius:14px;border:1px solid rgba(255,255,255,.08);background:rgba(24,22,38,.78);transition:border-color .15s,background .15s}
+  .res:hover{border-color:rgba(167,139,250,.4);background:rgba(30,27,48,.94)}
+  .title{display:inline-block;font-size:16px;font-weight:600;color:#c4b5fd;text-decoration:none;margin-bottom:2px}
+  .title:hover{text-decoration:underline;color:#fff}
+  .url{font-size:12px;color:#7ee787;word-break:break-all;margin-bottom:6px}
+  .snip{margin:0;font-size:13px;color:#cbc7e3}
+  .empty{margin:40px auto;max-width:460px;padding:28px;border-radius:16px;border:1px solid rgba(255,255,255,.1);background:rgba(24,22,38,.84);text-align:center}
+  .empty h2{margin:0 0 8px;font-size:18px}
+  .empty p{margin:0;font-size:13px;color:#a5a1c0}
+</style></head>
+<body>
+  <header class="top">
+    <form action="https://www.bing.com/search" method="GET">
+      <input type="text" name="q" value="${safeQuery}" placeholder="Search the web..." />
+      <button type="submit">Search</button>
+    </form>
+  </header>
+  <main>${bodySection}</main>
+</body></html>`;
+}
+
 export function createApp() {
   const app = express();
   const isProduction = process.env.NODE_ENV === "production";
@@ -1401,7 +1836,8 @@ export function createApp() {
       const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
 
       try {
-        let currentUrl = await validateProxyUrl(rawTarget);
+        const unwrappedTarget = unwrapSearchRedirectHref(rawTarget);
+        let currentUrl = await validateProxyUrl(unwrappedTarget);
         let upstream: globalThis.Response | null = null;
         let hops = 0;
 
@@ -1509,17 +1945,22 @@ export function createApp() {
           let text = await upstream.text();
           let statusCode = upstream.status;
 
-          // If DuckDuckGo blocks a shared cloud IP (e.g. Vercel 202 bot challenge), retry Lite or present clean fallback
+          // If DuckDuckGo blocks a shared cloud IP (e.g. Vercel 202/403 bot challenge), retry Lite or render fallback search results
           if (
             currentUrl.hostname.endsWith("duckduckgo.com") &&
             (statusCode === 202 ||
-              (text.includes("email us") && text.includes("anonymized error code")))
+              statusCode === 403 ||
+              statusCode === 429 ||
+              text.includes("anonymized error code") ||
+              text.includes("bots use DuckDuckGo") ||
+              text.includes("challenge-form"))
           ) {
-            const qParam =
+            const qParam = (
               currentUrl.searchParams.get("q") ||
               (method === "POST" && Buffer.isBuffer(req.body) && req.body.length > 0
                 ? new URLSearchParams(Buffer.from(req.body).toString("utf8")).get("q") || ""
-                : "");
+                : "")
+            ).trim();
             if (qParam && currentUrl.hostname !== "lite.duckduckgo.com") {
               try {
                 const liteUrl = new URL(
@@ -1536,32 +1977,34 @@ export function createApp() {
                 const liteHtml = await liteResp.text();
                 if (
                   liteResp.ok &&
-                  !liteHtml.includes("anonymized error code")
+                  !liteHtml.includes("anonymized error code") &&
+                  !liteHtml.includes("bots use DuckDuckGo")
                 ) {
                   currentUrl = liteUrl;
                   text = liteHtml;
                   statusCode = liteResp.status;
                 }
               } catch {
-                // Fall through to helpful HTML notice
+                // Fall through to live search fallback
               }
             }
 
             if (
               statusCode === 202 ||
-              text.includes("anonymized error code")
+              statusCode === 403 ||
+              statusCode === 429 ||
+              text.includes("anonymized error code") ||
+              text.includes("bots use DuckDuckGo") ||
+              text.includes("challenge-form")
             ) {
-              const encodedQuery = encodeURIComponent(qParam || "");
-              const wikiUrl = qParam
-                ? `https://en.wikipedia.org/w/index.php?search=${encodedQuery}`
-                : "https://en.wikipedia.org/";
-              const altHtml = `<!doctype html><html><head><meta charset="utf-8"><title>Search Notice</title>
-<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#100f1a;color:#eceaf8;font-family:system-ui,-apple-system,sans-serif;padding:24px}.card{max-width:460px;padding:28px;border-radius:18px;border:1px solid rgba(255,255,255,.14);background:rgba(26,24,41,.9);text-align:center}h2{margin:0 0 10px;font-size:18px}p{margin:0 0 18px;font-size:13px;line-height:1.55;color:#a8a4c2}a{display:inline-block;margin:4px;padding:9px 16px;border-radius:10px;background:rgba(167,139,250,.22);border:1px solid rgba(196,181,253,.4);color:#fff;text-decoration:none;font-size:13px;font-weight:500}</style></head>
-<body><div class="card"><h2>DuckDuckGo blocked this server IP</h2><p>Switch Transport Mode to Auto (Epoxy TLS) in Settings or search using another site below.</p><a href="${wikiUrl}">Search Wikipedia</a><a href="https://archive.org/">Internet Archive</a></div></body></html>`;
+              const fallbackResults = qParam
+                ? await fetchFallbackSearchResults(qParam)
+                : [];
+              const fallbackHtml = renderFallbackSearchHtml(qParam, fallbackResults);
               return await sendTextWithCompression(
                 200,
                 "text/html; charset=utf-8",
-                rewriteProxyHtml(altHtml, currentUrl, proxyOrigin),
+                rewriteProxyHtml(fallbackHtml, currentUrl, proxyOrigin),
               );
             }
           }
@@ -3108,6 +3551,166 @@ export function createApp() {
       res,
       getMimeType(rel),
     );
+    if (!ok && !res.headersSent) next();
+  });
+
+  // Same-origin Flash Ruffle SWF Wrapper Player
+  app.get("/api/flash-player", (req: Request, res: Response) => {
+    const rawSrc = typeof req.query.src === "string" ? req.query.src.trim() : "";
+    const rawTitle =
+      typeof req.query.title === "string" ? req.query.title.trim().slice(0, 80) : "Flash Game";
+    const allowedPrefix =
+      rawSrc.startsWith("/_flash/") ||
+      rawSrc.startsWith("/_ellieeet/") ||
+      rawSrc.startsWith("/_chilibowl/") ||
+      rawSrc.startsWith("/_selenite/") ||
+      rawSrc.startsWith("/misc/");
+    if (!allowedPrefix || rawSrc.includes("..") || /["'<>\\]/.test(rawSrc)) {
+      return res.status(400).send("Invalid Flash game source.");
+    }
+    const safeTitle = rawTitle
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+    const safeJsonSrc = JSON.stringify(rawSrc);
+
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>${safeTitle}</title>
+  <style>
+    html, body, #stage { margin: 0; padding: 0; width: 100%; height: 100%; background: #09080f; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+    ruffle-player, ruffle-embed { width: 100% !important; height: 100% !important; display: block; }
+  </style>
+  <script src="/assets/js/save-shim.js"></script>
+</head>
+<body>
+  <div id="stage"></div>
+  <script src="https://cdn.jsdelivr.net/npm/@ruffle-rs/ruffle"></script>
+  <script>
+    window.RufflePlayer = window.RufflePlayer || {};
+    window.RufflePlayer.config = { autoplay: "on", unmuteOverlay: "hidden", backgroundColor: "#09080f", letterbox: "on" };
+    window.addEventListener("load", function () {
+      var ruffle = window.RufflePlayer.newest();
+      var player = ruffle.createPlayer();
+      document.getElementById("stage").appendChild(player);
+      player.load(${safeJsonSrc});
+    });
+  </script>
+</body>
+</html>`);
+  });
+
+  // Helper to serve repo HTML or stream assets from jsDelivr + raw.githubusercontent mirrors
+  async function serveRepoProxyAsset(
+    repoSlug: string,
+    branch: string,
+    relPath: string,
+    req: Request,
+    res: Response,
+    htmlTransform?: (html: string) => string,
+  ): Promise<boolean> {
+    const cleanRel = relPath.replace(/^\/+/, "");
+    const mirrors = [
+      `https://cdn.jsdelivr.net/gh/${repoSlug}@${branch}/${cleanRel}`,
+      `https://fastly.jsdelivr.net/gh/${repoSlug}@${branch}/${cleanRel}`,
+      `https://gcore.jsdelivr.net/gh/${repoSlug}@${branch}/${cleanRel}`,
+      `https://raw.githubusercontent.com/${repoSlug}/${branch}/${cleanRel}`,
+    ];
+    const isHtml = /\.html?$/i.test(cleanRel);
+    if (isHtml) {
+      for (const mirrorUrl of mirrors) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12_000);
+        try {
+          const upstream = await fetch(mirrorUrl, { signal: controller.signal });
+          clearTimeout(timer);
+          if (!upstream.ok) continue;
+          const body = await upstream.text();
+          const finalHtml = rewriteGameHtml(htmlTransform ? htmlTransform(body) : body);
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.setHeader("Cache-Control", "public, max-age=600");
+          res.status(200).send(finalHtml);
+          return true;
+        } catch {
+          clearTimeout(timer);
+        }
+      }
+      return false;
+    }
+
+    const mime = getMimeType(cleanRel);
+    for (const mirrorUrl of mirrors) {
+      const ok = await streamUpstream(mirrorUrl, req, res, mime);
+      if (ok) return true;
+      if (res.headersSent) return true;
+    }
+    return false;
+  }
+
+  // 3b. selenite-cc/selenite-old Game Proxy
+  app.use("/_selenite", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    let rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+    if (rel === "js/all.js" || rel === "js/main.js" || rel === "js/cookie.js" || rel === "js/themes.js") {
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      return res.send(CLEAN_SDK_SHIM);
+    }
+    if (rel.endsWith("/")) rel += "index.html";
+    if (!path.extname(rel)) rel += "/index.html";
+
+    const ok = await serveRepoProxyAsset("selenite-cc/selenite-old", "main", rel, req, res, (html) =>
+      html
+        .replace(/<script\b[^>]*src=["'][^"']*widgetbot[^"']*["'][^>]*>[\s\S]*?<\/script>/gi, "")
+        .replace(/src=["']\/js\/(all|main|cookie|themes)\.js["']/gi, 'src="/assets/js/sdk-shim.js"')
+        .replace(/https:\/\/unpkg\.com\/@ruffle-rs\/ruffle/gi, "https://cdn.jsdelivr.net/npm/@ruffle-rs/ruffle"),
+    );
+    if (!ok && !res.headersSent) next();
+  });
+
+  // 3c. CBGamesdev/chilibowlflash Game Proxy
+  app.use("/_chilibowl", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    let rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+    if (rel.endsWith("/")) rel += "index.html";
+    if (!path.extname(rel)) rel += "/index.html";
+    if (rel.endsWith("ruffle.js")) {
+      return res.redirect(302, "https://cdn.jsdelivr.net/npm/@ruffle-rs/ruffle");
+    }
+
+    const ok = await serveRepoProxyAsset("CBGamesdev/chilibowlflash", "main", rel, req, res, (html) =>
+      html.replace(/<script\b[^>]*googlesyndication[^>]*>[\s\S]*?<\/script>/gi, ""),
+    );
+    if (!ok && !res.headersSent) next();
+  });
+
+  // 3d. Steve-Tech/Offline-Flash-Games SWF Proxy
+  app.use("/_flash", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    const rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+    const ok = await serveRepoProxyAsset(
+      "Steve-Tech/Offline-Flash-Games",
+      "master",
+      `flash/games/${rel}`,
+      req,
+      res,
+    );
+    if (!ok && !res.headersSent) next();
+  });
+
+  // 3e. ellieeet123/ellieeet123.github.io Proxy
+  app.use("/_ellieeet", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    const rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+    const ok = await serveRepoProxyAsset("ellieeet123/ellieeet123.github.io", "main", rel, req, res);
     if (!ok && !res.headersSent) next();
   });
 

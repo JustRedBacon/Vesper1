@@ -8,6 +8,14 @@ import {
   type GameSaveSummary,
 } from '../lib/gameSaves';
 import { CharacterEmblem } from './CharacterThemeLayer';
+import { useVesperAuth } from '../lib/AuthContext';
+import {
+  CLOAK_PRESETS,
+  openAboutBlankCloak,
+  type CloakPresetId,
+  type CloakSettings,
+} from '../lib/tabCloak';
+import { VESPER_CURRENT_VERSION, VESPER_UPDATE_LOGS } from '../lib/updateLogs';
 import {
   CHARACTER_PALETTE_IDS,
   COLOR_PALETTE_IDS,
@@ -29,6 +37,7 @@ interface SettingsViewProps {
   use24Hour: boolean;
   backgroundSettings: BackgroundSettings;
   proxySettings: ProxySettings;
+  cloakSettings: CloakSettings;
   performanceMode: PerformanceMode;
   isLowEndActive: boolean;
   detectedLowEnd: boolean;
@@ -36,7 +45,10 @@ interface SettingsViewProps {
   onToggle24Hour: (val: boolean) => void;
   onUpdateBackground: (next: BackgroundSettings) => void;
   onUpdateProxy: (next: ProxySettings) => void;
+  onUpdateCloak: (next: CloakSettings) => void;
   onUpdatePerformanceMode: (mode: PerformanceMode) => void;
+  onOpenAccount: () => void;
+  onOpenUpdateLogs: () => void;
   onResetShortcuts: () => void;
 }
 
@@ -90,6 +102,7 @@ export function SettingsView({
   use24Hour,
   backgroundSettings,
   proxySettings,
+  cloakSettings,
   performanceMode,
   isLowEndActive,
   detectedLowEnd,
@@ -97,13 +110,18 @@ export function SettingsView({
   onToggle24Hour,
   onUpdateBackground,
   onUpdateProxy,
+  onUpdateCloak,
   onUpdatePerformanceMode,
+  onOpenAccount,
+  onOpenUpdateLogs,
   onResetShortcuts,
 }: SettingsViewProps) {
+  const { user, profile, signOut } = useVesperAuth();
   const [nameInput, setNameInput] = useState(userName);
   const [savedBanner, setSavedBanner] = useState(false);
   const [wispInput, setWispInput] = useState(proxySettings.wispUrl);
   const [wispSaved, setWispSaved] = useState(false);
+  const [cloakNotice, setCloakNotice] = useState<string | null>(null);
   const [serverInfo, setServerInfo] = useState<ProxyServerInfo | null>(null);
   const [saveSummary, setSaveSummary] = useState<GameSaveSummary>({
     localKeysCount: 0,
@@ -212,14 +230,222 @@ export function SettingsView({
         transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
         className="rounded-2xl border border-white/[0.12] bg-[rgb(var(--vesper-surface-rgb)/0.78)] backdrop-blur-2xl p-6 shadow-2xl space-y-7"
       >
-        <div>
-          <h1 className="font-display text-2xl font-bold text-white tracking-tight">
-            Settings
-          </h1>
-          <p className="text-xs text-[#9e9bb8] mt-1">
-            Personalize your Vesper background, workspace display, and Epoxy TLS proxy.
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="font-display text-2xl font-bold text-white tracking-tight">
+              Settings
+            </h1>
+            <p className="text-xs text-[#9e9bb8] mt-1">
+              Vesper {VESPER_CURRENT_VERSION} · Personalize your account, tab cloak, appearance, and Epoxy proxy.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenUpdateLogs}
+            className="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.14] text-white transition-colors cursor-pointer shrink-0"
+          >
+            View Update Logs
+          </button>
         </div>
+
+        {/* Vesper Account */}
+        <section className="space-y-3.5 pt-5 border-t border-white/[0.08]">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              {profile ? (
+                <div
+                  className="w-10 h-10 rounded-full flex items-center justify-center text-xs font-bold text-[#100f1a] shrink-0"
+                  style={{ backgroundColor: profile.avatarColor }}
+                >
+                  {profile.displayName.slice(0, 2).toUpperCase()}
+                </div>
+              ) : null}
+              <div className="min-w-0">
+                <h2 className="text-base font-semibold text-white truncate">
+                  {profile
+                    ? `${profile.displayName} (@${profile.username})`
+                    : user
+                      ? 'Finish Vesper Account Setup'
+                      : 'Vesper Community Account'}
+                </h2>
+                <p className="text-xs text-[#9e9bb8]">
+                  {profile
+                    ? profile.bio || 'Signed in for Vesper Chat rooms and direct messages.'
+                    : 'Create an account with your @username to unlock Vesper Chat.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onOpenAccount}
+                className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-white text-[#141220] hover:bg-violet-100 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {profile ? 'Edit Account' : user ? 'Finish Setup' : 'Sign In / Create'}
+              </button>
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => void signOut()}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] text-[#cbc7e3] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Sign Out
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* Tab Cloaking & Stealth */}
+        <section className="space-y-4 pt-5 border-t border-white/[0.08]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-white">
+                Tab Cloaking &amp; Panic Key
+              </h2>
+              <p className="text-xs text-[#9e9bb8]">
+                Disguise the browser tab title &amp; icon or launch inside an about:blank window.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const opened = openAboutBlankCloak();
+                setCloakNotice(
+                  opened
+                    ? 'Opened Vesper inside a cloaked about:blank tab.'
+                    : 'Pop-up blocked — allow pop-ups or choose a tab cloak preset below.',
+                );
+                window.setTimeout(() => setCloakNotice(null), 3500);
+              }}
+              className="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-white/[0.08] hover:bg-white/[0.15] border border-white/[0.14] text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Launch about:blank
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                'none',
+                'docs',
+                'classroom',
+                'drive',
+                'canvas',
+                'khan',
+                'custom',
+              ] as CloakPresetId[]
+            ).map((presetId) => {
+              const active = cloakSettings.preset === presetId;
+              const label =
+                presetId === 'custom'
+                  ? 'Custom'
+                  : CLOAK_PRESETS[presetId].label;
+              return (
+                <button
+                  key={presetId}
+                  type="button"
+                  onClick={() => onUpdateCloak({ ...cloakSettings, preset: presetId })}
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-[rgb(var(--vesper-glow-rgb)/0.24)] border-[rgb(var(--vesper-glow-rgb)/0.48)] text-white'
+                      : 'bg-white/[0.05] border-white/[0.1] text-[#b4b0cd] hover:text-white hover:bg-white/[0.1]'
+                  }`}
+                >
+                  {presetId !== 'custom' && (
+                    <img
+                      src={CLOAK_PRESETS[presetId].iconDataUrl}
+                      alt=""
+                      className="w-3.5 h-3.5 rounded-sm shrink-0"
+                    />
+                  )}
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {cloakSettings.preset === 'custom' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label htmlFor="cloak-custom-title" className="block text-xs font-medium text-[#cbc7e3]">
+                  Custom Tab Title
+                </label>
+                <input
+                  id="cloak-custom-title"
+                  type="text"
+                  value={cloakSettings.customTitle}
+                  onChange={(e) =>
+                    onUpdateCloak({ ...cloakSettings, customTitle: e.target.value })
+                  }
+                  placeholder="Untitled document - Google Docs"
+                  maxLength={80}
+                  className="w-full h-9 px-3 rounded-xl bg-white/[0.06] border border-white/[0.14] text-xs text-white placeholder:text-[#7e7a9a] focus:outline-none focus:border-[rgb(var(--vesper-glow-rgb)/0.55)]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="cloak-custom-icon" className="block text-xs font-medium text-[#cbc7e3]">
+                  Custom Favicon URL (optional)
+                </label>
+                <input
+                  id="cloak-custom-icon"
+                  type="text"
+                  value={cloakSettings.customIcon}
+                  onChange={(e) =>
+                    onUpdateCloak({ ...cloakSettings, customIcon: e.target.value })
+                  }
+                  placeholder="https://ssl.gstatic.com/docs/documents/images/kix-favicon7.ico"
+                  maxLength={240}
+                  className="w-full h-9 px-3 rounded-xl bg-white/[0.06] border border-white/[0.14] text-xs text-white placeholder:text-[#7e7a9a] focus:outline-none focus:border-[rgb(var(--vesper-glow-rgb)/0.55)]"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label htmlFor="cloak-panic-key" className="block text-xs font-medium text-[#cbc7e3]">
+                Panic Key (press outside inputs to redirect)
+              </label>
+              <input
+                id="cloak-panic-key"
+                type="text"
+                value={cloakSettings.panicKey}
+                onChange={(e) =>
+                  onUpdateCloak({
+                    ...cloakSettings,
+                    panicKey: e.target.value.slice(-1),
+                  })
+                }
+                placeholder="`"
+                maxLength={1}
+                className="w-full h-9 px-3 rounded-xl bg-white/[0.06] border border-white/[0.14] text-xs text-white font-mono placeholder:text-[#7e7a9a] focus:outline-none focus:border-[rgb(var(--vesper-glow-rgb)/0.55)]"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="cloak-panic-url" className="block text-xs font-medium text-[#cbc7e3]">
+                Panic Redirect Destination
+              </label>
+              <input
+                id="cloak-panic-url"
+                type="url"
+                value={cloakSettings.panicUrl}
+                onChange={(e) =>
+                  onUpdateCloak({ ...cloakSettings, panicUrl: e.target.value })
+                }
+                placeholder="https://docs.google.com"
+                maxLength={200}
+                className="w-full h-9 px-3 rounded-xl bg-white/[0.06] border border-white/[0.14] text-xs text-white placeholder:text-[#7e7a9a] focus:outline-none focus:border-[rgb(var(--vesper-glow-rgb)/0.55)]"
+              />
+            </div>
+          </div>
+
+          {cloakNotice && (
+            <p className="text-xs font-medium" style={{ color: 'var(--vesper-accent)' }}>
+              {cloakNotice}
+            </p>
+          )}
+        </section>
 
         {/* Profile & Clock */}
         <section className="space-y-4 pt-5 border-t border-white/[0.08]">
@@ -582,6 +808,25 @@ export function SettingsView({
           >
             Reset Pins
           </motion.button>
+        </section>
+
+        {/* Vesper V2 Release Summary */}
+        <section className="pt-5 border-t border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-white">
+              Vesper {VESPER_CURRENT_VERSION} · {VESPER_UPDATE_LOGS[0]?.headline}
+            </p>
+            <p className="text-xs text-[#9e9bb8]">
+              Updated {VESPER_UPDATE_LOGS[0]?.date} — browse the full changelog for new games and features.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenUpdateLogs}
+            className="px-3.5 py-1.5 rounded-xl text-xs font-medium bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Open Changelog
+          </button>
         </section>
       </motion.div>
     </div>

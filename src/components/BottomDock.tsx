@@ -6,6 +6,7 @@ import {
   Gamepad2,
   Globe,
   Home,
+  MessageSquare,
   Music,
   Settings,
   Shuffle,
@@ -16,6 +17,7 @@ import {
 export type DockSection =
   | 'home'
   | 'games'
+  | 'chat'
   | 'music'
   | 'youtube'
   | 'ai'
@@ -46,6 +48,11 @@ export function BottomDock({
       id: 'games',
       label: 'Games',
       icon: <Gamepad2 className="w-4 h-4 shrink-0" aria-hidden="true" />,
+    },
+    {
+      id: 'chat',
+      label: 'Chat',
+      icon: <MessageSquare className="w-4 h-4 shrink-0 text-sky-300" aria-hidden="true" />,
     },
     {
       id: 'music',
@@ -91,7 +98,7 @@ export function BottomDock({
       transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
       className="pointer-events-none fixed inset-x-0 bottom-4 z-30 flex items-center justify-center px-3 sm:px-4"
     >
-      <div className="pointer-events-auto flex items-center gap-2.5 sm:gap-3 max-w-full">
+      <div className="pointer-events-auto flex items-center gap-2 sm:gap-2.5 max-w-full">
         {/* Left circular orb Home button */}
         <motion.button
           whileHover={{ scale: 1.06, y: -2 }}
@@ -101,10 +108,10 @@ export function BottomDock({
           onClick={onGoHome}
           aria-label="Home screen"
           title="Home"
-          className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full border backdrop-blur-2xl flex items-center justify-center transition-colors cursor-pointer shrink-0 shadow-2xl ${
+          className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full border backdrop-blur-2xl flex items-center justify-center transition-colors cursor-pointer shrink-0 vesper-glass-panel ${
             activeSection === 'home'
-              ? 'bg-white/[0.15] border-white/[0.26] text-white'
-              : 'bg-[rgb(var(--vesper-surface-rgb)/0.86)] border-white/[0.12] text-[#c7c3df] hover:bg-white/[0.12] hover:text-white'
+              ? 'bg-white/[0.15] border-white/[0.28] text-white'
+              : 'bg-[rgb(var(--vesper-surface-rgb)/0.88)] border-white/[0.13] text-[#c7c3df] hover:bg-white/[0.12] hover:text-white'
           }`}
         >
           <Home className="w-4 h-4" aria-hidden="true" />
@@ -113,7 +120,7 @@ export function BottomDock({
         {/* Main floating frosted-glass dock */}
         <nav
           aria-label="Workspace dock"
-          className="flex items-center gap-0.5 sm:gap-1 px-2 sm:px-3 h-11 sm:h-12 rounded-full bg-[rgb(var(--vesper-surface-rgb)/0.86)] border border-white/[0.12] backdrop-blur-2xl shadow-2xl overflow-x-auto no-scrollbar"
+          className="flex items-center gap-0.5 sm:gap-1 px-2 sm:px-3 h-11 sm:h-12 rounded-full bg-[rgb(var(--vesper-surface-rgb)/0.88)] border border-white/[0.13] backdrop-blur-2xl vesper-glass-panel overflow-x-auto no-scrollbar"
         >
           {navItems.map((item) => {
             const active = activeSection === item.id;

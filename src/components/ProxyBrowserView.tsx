@@ -34,6 +34,7 @@ interface ProxyBrowserViewProps {
 }
 
 const QUICK_BOOKMARKS = [
+  { label: 'Bing', url: 'https://www.bing.com/' },
   { label: 'DuckDuckGo', url: 'https://html.duckduckgo.com/html/' },
   { label: 'Wikipedia', url: 'https://en.wikipedia.org/' },
   { label: 'Internet Archive', url: 'https://archive.org/' },

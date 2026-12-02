@@ -108,9 +108,17 @@ export function LoadingScreen({
                   <CharacterEmblem palette={palette} size={64} />
                 </div>
               )}
-              <span className="font-display text-5xl sm:text-6xl font-bold tracking-[-0.04em] bg-gradient-to-b from-white/95 via-white/85 to-white/55 bg-clip-text text-transparent select-none">
-                vesper
-              </span>
+              <div className="flex items-baseline gap-2 select-none">
+                <span className="font-display text-5xl sm:text-6xl font-bold tracking-[-0.04em] bg-gradient-to-b from-white/95 via-white/85 to-white/55 bg-clip-text text-transparent">
+                  vesper
+                </span>
+                <span
+                  className="font-display text-sm sm:text-base font-bold tracking-[0.06em] uppercase"
+                  style={{ color: pal.swatch }}
+                >
+                  v2
+                </span>
+              </div>
             </motion.div>
 
             {/* Progress bar & status gently fade away as Vesper zooms in */}

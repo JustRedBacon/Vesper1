@@ -1,0 +1,216 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'pichzachary@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function hasValidProfile(userId) {
+      return exists(/databases/$(database)/documents/profiles/$(userId));
+    }
+
+    function isValidProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'username', 'displayName', 'avatarColor', 'bio', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'displayName', 'avatarColor', 'bio', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 24
+        && data.username.matches('^[a-z0-9_]{3,24}$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && data.avatarColor is string && data.avatarColor.size() >= 4 && data.avatarColor.size() <= 16
+        && data.avatarColor.matches('^#[0-9a-fA-F]{3,8}$')
+        && data.bio is string && data.bio.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChannel(data, channelId) {
+      return data.keys().hasAll(['id', 'name', 'description', 'visibility', 'memberUids', 'createdBy', 'createdAt', 'lastMessageAt', 'lastMessageText'])
+        && data.keys().hasOnly(['id', 'name', 'description', 'visibility', 'memberUids', 'createdBy', 'createdAt', 'lastMessageAt', 'lastMessageText'])
+        && data.id is string && data.id == channelId && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 48
+        && data.description is string && data.description.size() <= 140
+        && data.visibility is string && data.visibility in ['public', 'dm']
+        && data.memberUids is list
+        && (
+          (data.visibility == 'public' && data.memberUids.size() == 0) ||
+          (data.visibility == 'dm' && data.memberUids.size() == 2 && data.memberUids[0] is string && data.memberUids[1] is string)
+        )
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.lastMessageAt is timestamp
+        && data.lastMessageText is string && data.lastMessageText.size() <= 140;
+    }
+
+    function isValidMessage(data, channelId) {
+      return data.keys().hasAll(['channelId', 'channelVisibility', 'allowedUids', 'authorUid', 'authorUsername', 'authorDisplayName', 'authorColor', 'text', 'createdAt'])
+        && data.keys().hasOnly(['channelId', 'channelVisibility', 'allowedUids', 'authorUid', 'authorUsername', 'authorDisplayName', 'authorColor', 'text', 'createdAt'])
+        && data.channelId is string && data.channelId == channelId && isValidId(data.channelId)
+        && data.channelVisibility is string && data.channelVisibility in ['public', 'dm']
+        && data.allowedUids is list
+        && (
+          (data.channelVisibility == 'public' && data.allowedUids.size() == 0) ||
+          (data.channelVisibility == 'dm' && data.allowedUids.size() == 2 && data.allowedUids[0] is string && data.allowedUids[1] is string)
+        )
+        && data.authorUid is string && isValidId(data.authorUid)
+        && data.authorUsername is string && data.authorUsername.size() >= 3 && data.authorUsername.size() <= 24
+        && data.authorDisplayName is string && data.authorDisplayName.size() >= 1 && data.authorDisplayName.size() <= 40
+        && data.authorColor is string && data.authorColor.size() >= 4 && data.authorColor.size() <= 16
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 800
+        && data.createdAt is timestamp;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    match /profiles/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && resource.data.uid is string;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'avatarColor', 'bio', 'updatedAt']);
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    match /users/{userId}/private/{docId} {
+      allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+      allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.uid == userId;
+      allow create: if isValidId(userId) && isValidId(docId)
+        && isOwner(userId)
+        && isValidPrivateAccount(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isValidId(docId)
+        && (isOwner(userId) || isAdmin())
+        && isValidPrivateAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+      allow delete: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+    }
+
+    match /channels/{channelId} {
+      allow get: if isValidId(channelId)
+        && isVerifiedUser()
+        && (
+          resource == null ||
+          existing().visibility == 'public' ||
+          (existing().visibility == 'dm' && request.auth.uid in existing().memberUids)
+        );
+      allow list: if isVerifiedUser()
+        && (
+          resource.data.visibility == 'public' ||
+          (resource.data.visibility == 'dm' && request.auth.uid in resource.data.memberUids)
+        );
+      allow create: if isValidId(channelId)
+        && isVerifiedUser()
+        && isValidChannel(incoming(), channelId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().lastMessageAt == request.time
+        && hasValidProfile(request.auth.uid)
+        && (
+          incoming().visibility == 'public' ||
+          (incoming().visibility == 'dm' && request.auth.uid in incoming().memberUids)
+        );
+      allow update: if isValidId(channelId)
+        && isVerifiedUser()
+        && isValidChannel(incoming(), channelId)
+        && hasValidProfile(request.auth.uid)
+        && incoming().id == existing().id
+        && incoming().name == existing().name
+        && incoming().description == existing().description
+        && incoming().visibility == existing().visibility
+        && incoming().memberUids == existing().memberUids
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().lastMessageAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageAt', 'lastMessageText'])
+        && (
+          existing().visibility == 'public' ||
+          (existing().visibility == 'dm' && request.auth.uid in existing().memberUids)
+        );
+      allow delete: if isValidId(channelId) && isAdmin();
+
+      match /messages/{messageId} {
+        allow get: if isValidId(channelId) && isValidId(messageId)
+          && isVerifiedUser()
+          && (
+            existing().channelVisibility == 'public' ||
+            (existing().channelVisibility == 'dm' && request.auth.uid in existing().allowedUids)
+          );
+        allow list: if isVerifiedUser()
+          && (
+            resource.data.channelVisibility == 'public' ||
+            (resource.data.channelVisibility == 'dm' && request.auth.uid in resource.data.allowedUids)
+          );
+        allow create: if isValidId(channelId) && isValidId(messageId)
+          && isVerifiedUser()
+          && isValidMessage(incoming(), channelId)
+          && incoming().authorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && hasValidProfile(request.auth.uid)
+          && exists(/databases/$(database)/documents/channels/$(channelId))
+          && get(/databases/$(database)/documents/channels/$(channelId)).data.visibility == incoming().channelVisibility
+          && get(/databases/$(database)/documents/channels/$(channelId)).data.memberUids == incoming().allowedUids
+          && (
+            incoming().channelVisibility == 'public' ||
+            (incoming().channelVisibility == 'dm' && request.auth.uid in incoming().allowedUids)
+          );
+        allow update: if false;
+        allow delete: if isValidId(channelId) && isValidId(messageId)
+          && isVerifiedUser()
+          && (existing().authorUid == request.auth.uid || isAdmin());
+      }
+    }
+  }
+}

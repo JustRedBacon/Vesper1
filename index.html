@@ -6,12 +6,12 @@
     <title>Vesper</title>
     <meta
       name="description"
-      content="Vesper — Clean browser game workspace with 500+ instant-play arcade, puzzle, racing, and strategy games."
+      content="Vesper V2 — Clean browser arcade workspace with 700+ instant-play games, community chat, music, YouTube, AI, and Epoxy web proxy."
     />
     <meta property="og:title" content="Vesper" />
     <meta
       property="og:description"
-      content="Vesper — Clean browser game workspace with 500+ instant-play arcade, puzzle, racing, and strategy games."
+      content="Vesper V2 — Clean browser arcade workspace with 700+ instant-play games, community chat, music, YouTube, AI, and Epoxy web proxy."
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -56,6 +56,23 @@
             isLite = isTouch || lowMem || lowCores || reduced;
           }
           if (isLite) root.classList.add('vesper-lite');
+
+          var cloakRaw = localStorage.getItem('vesper.cloak.v1');
+          var cloak = cloakRaw ? JSON.parse(cloakRaw) : null;
+          var cloakTitles = {
+            docs: 'Untitled document - Google Docs',
+            classroom: 'Home - Classroom',
+            drive: 'My Drive - Google Drive',
+            canvas: 'Dashboard',
+            khan: 'Khan Academy | Courses, Lessons & Practice'
+          };
+          if (cloak && cloak.preset && cloak.preset !== 'none') {
+            if (cloak.preset === 'custom') {
+              document.title = (cloak.customTitle && String(cloak.customTitle).trim()) || cloakTitles.docs;
+            } else if (cloakTitles[cloak.preset]) {
+              document.title = cloakTitles[cloak.preset];
+            }
+          }
         } catch (_) {}
       })();
     </script>

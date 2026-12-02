@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowRight, Bot, Gamepad2, Globe, Music, Play, Plus, Search, X, Youtube } from 'lucide-react';
+import { ArrowRight, Bot, Gamepad2, Globe, MessageSquare, Music, Play, Plus, Search, Sparkles, X, Youtube } from 'lucide-react';
 import { looksLikeUrl } from '../lib/epoxyProxy';
 import { searchGames } from '../lib/gameSearch';
 import { extractYouTubeVideoId } from '../types/youtube';
@@ -17,6 +17,8 @@ interface HomeStageProps {
   onOpenYouTube: (queryOrUrl?: string) => void;
   onOpenMusic?: (query?: string) => void;
   onOpenAI?: (prompt?: string) => void;
+  onOpenChat?: () => void;
+  onOpenUpdateLogs?: () => void;
   onOpenProxy: (urlOrQuery?: string) => void;
   onAddPin: (slug: string) => void;
   onRemovePin: (slug: string) => void;
@@ -49,6 +51,8 @@ export function HomeStage({
   onOpenYouTube,
   onOpenMusic,
   onOpenAI,
+  onOpenChat,
+  onOpenUpdateLogs,
   onOpenProxy,
   onAddPin,
   onRemovePin,
@@ -149,6 +153,36 @@ export function HomeStage({
   return (
     <div className="relative z-10 flex flex-col items-center justify-center min-h-[calc(100vh-128px)] px-4 pt-4 pb-28">
       <div className="w-full max-w-[600px] flex flex-col items-center text-center">
+        {onOpenUpdateLogs && (
+          <motion.div
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+            className="flex items-center gap-3 mb-3 text-xs text-[#cbc7e3]"
+          >
+            <button
+              type="button"
+              onClick={onOpenUpdateLogs}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.11] text-xs font-medium text-[#e4e1f5] hover:text-white transition-colors cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[var(--vesper-accent)]" aria-hidden="true" />
+              <span>Vesper V2</span>
+              <span aria-hidden="true" className="text-white/30">·</span>
+              <span className="text-[var(--vesper-accent)]">What&rsquo;s New</span>
+            </button>
+            {onOpenChat && (
+              <button
+                type="button"
+                onClick={onOpenChat}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.11] text-xs font-medium text-[#e4e1f5] hover:text-white transition-colors cursor-pointer"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
+                <span>Community Chat</span>
+              </button>
+            )}
+          </motion.div>
+        )}
+
         {/* Greeting + Giant Clock */}
         <motion.p
           initial={{ opacity: 0, y: 8 }}
@@ -162,7 +196,7 @@ export function HomeStage({
           initial={{ opacity: 0, scale: 0.96, y: 10 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           transition={{ duration: 0.36, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
-          className="font-display font-extrabold bg-gradient-to-b from-white via-[#eaecfa] to-[#c4bfdf] bg-clip-text text-transparent leading-none tracking-[-0.03em] tabular-nums select-none mb-7"
+          className="font-display font-extrabold bg-gradient-to-b from-white via-[#eaecfa] to-[#c4bfdf] bg-clip-text text-transparent leading-none tracking-[-0.03em] tabular-nums select-none mb-7 drop-shadow-[0_10px_28px_rgba(0,0,0,0.45)]"
           style={{ fontSize: 'clamp(4.25rem, 11vw, 6.5rem)' }}
         >
           {clockText}
@@ -290,13 +324,22 @@ export function HomeStage({
                       }}
                       className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-white/[0.08] transition-colors cursor-pointer"
                     >
-                      <img
-                        src={game.image}
-                        alt=""
-                        decoding="async"
-                        referrerPolicy="no-referrer"
-                        className="w-9 h-9 rounded-lg object-cover bg-white/[0.06] shrink-0"
-                      />
+                      {game.image && !failedImages[game.slug] ? (
+                        <img
+                          src={game.image}
+                          alt=""
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setFailedImages((prev) => ({ ...prev, [game.slug]: true }))
+                          }
+                          className="w-9 h-9 rounded-lg object-cover bg-white/[0.06] shrink-0"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                          <Gamepad2 className="w-4 h-4 text-[var(--vesper-accent)]" aria-hidden="true" />
+                        </div>
+                      )}
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-medium text-white truncate">
                           {game.name}
@@ -402,7 +445,7 @@ export function HomeStage({
                 className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-[rgb(var(--vesper-surface-rgb)/0.9)] border border-white/[0.14] hover:border-white/35 p-1 flex items-center justify-center overflow-hidden transition-colors cursor-pointer shadow-xl"
                 aria-label={`Launch ${game.name}`}
               >
-                {!failedImages[game.slug] ? (
+                {game.image && !failedImages[game.slug] ? (
                   <img
                     src={game.image}
                     alt={game.name}
@@ -480,13 +523,22 @@ export function HomeStage({
                   onClick={() => onLaunchGame(game)}
                   className="group flex items-center gap-2.5 p-2 rounded-xl bg-[rgb(var(--vesper-surface-rgb)/0.88)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.96)] border border-white/[0.1] hover:border-white/25 text-left transition-colors cursor-pointer"
                 >
-                  <img
-                    src={game.image}
-                    alt=""
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    className="w-9 h-9 rounded-lg object-cover bg-white/[0.06] shrink-0"
-                  />
+                  {game.image && !failedImages[game.slug] ? (
+                    <img
+                      src={game.image}
+                      alt=""
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedImages((prev) => ({ ...prev, [game.slug]: true }))
+                      }
+                      className="w-9 h-9 rounded-lg object-cover bg-white/[0.06] shrink-0"
+                    />
+                  ) : (
+                    <div className="w-9 h-9 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                      <Gamepad2 className="w-4 h-4 text-[var(--vesper-accent)]" aria-hidden="true" />
+                    </div>
+                  )}
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-semibold text-white truncate">{game.name}</p>
                     <p className="text-[11px] text-[#9e9bb8] truncate">{game.category}</p>
@@ -560,14 +612,23 @@ export function HomeStage({
                     }}
                     className="flex items-center gap-3 p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.08] text-left transition-colors cursor-pointer"
                   >
-                    <img
-                      src={game.image}
-                      alt=""
-                      loading="lazy"
-                      decoding="async"
-                      referrerPolicy="no-referrer"
-                      className="w-9 h-9 rounded-lg object-cover shrink-0 bg-white/[0.06]"
-                    />
+                    {game.image && !failedImages[game.slug] ? (
+                      <img
+                        src={game.image}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setFailedImages((prev) => ({ ...prev, [game.slug]: true }))
+                        }
+                        className="w-9 h-9 rounded-lg object-cover shrink-0 bg-white/[0.06]"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                        <Gamepad2 className="w-4 h-4 text-[var(--vesper-accent)]" aria-hidden="true" />
+                      </div>
+                    )}
                     <div className="min-w-0">
                       <p className="text-xs font-medium text-white truncate">
                         {game.name}

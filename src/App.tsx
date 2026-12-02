@@ -12,10 +12,24 @@ import { ProxyBrowserView } from './components/ProxyBrowserView';
 import { YouTubeBrowserView } from './components/YouTubeBrowserView';
 import { MusicBrowserView } from './components/MusicBrowserView';
 import { AIBrowserView } from './components/AIBrowserView';
+import { ChatBrowserView } from './components/ChatBrowserView';
 import { SettingsView } from './components/SettingsView';
 import { WelcomeModal } from './components/WelcomeModal';
+import { AccountModal } from './components/AccountModal';
+import { UpdateLogsModal } from './components/UpdateLogsModal';
+import {
+  AuthProvider,
+  FirebaseErrorBoundary,
+  useVesperAuth,
+} from './lib/AuthContext';
 import { resolveInputToUrl } from './lib/epoxyProxy';
 import { requestPersistentGameStorage } from './lib/gameSaves';
+import {
+  applyTabCloak,
+  loadCloakSettings,
+  saveCloakSettings,
+  type CloakSettings,
+} from './lib/tabCloak';
 import {
   applyPerformanceClass,
   resolvePerformanceProfile,
@@ -74,7 +88,14 @@ function readLegacyString(key: string, legacyKey: string): string {
   return localStorage.getItem(key) || localStorage.getItem(legacyKey) || '';
 }
 
-export default function App() {
+function VesperWorkspace() {
+  const {
+    profile,
+    accountModalOpen,
+    openAccountModal,
+    closeAccountModal,
+  } = useVesperAuth();
+
   const [games, setGames] = useState<GameItem[]>([]);
   const [categories, setCategories] = useState<{ name: GameCategory; count: number }[]>([]);
   const [loading, setLoading] = useState(true);
@@ -154,13 +175,18 @@ export default function App() {
     return DEFAULT_PERFORMANCE_MODE;
   });
 
+  const [cloakSettings, setCloakSettings] = useState<CloakSettings>(() =>
+    loadCloakSettings(),
+  );
+  const [updateLogsOpen, setUpdateLogsOpen] = useState(false);
+
   const perfProfile = useMemo(
     () => resolvePerformanceProfile(performanceMode),
     [performanceMode],
   );
   const [gameAccessOrder, setGameAccessOrder] = useState<string[]>([]);
 
-  // Sync theme CSS variables & performance class immediately
+  // Sync theme CSS variables, performance class, and tab cloak immediately
   useEffect(() => {
     applyThemePalette(backgroundSettings.palette);
   }, [backgroundSettings.palette]);
@@ -168,6 +194,54 @@ export default function App() {
   useEffect(() => {
     applyPerformanceClass(perfProfile.isLowEnd);
   }, [perfProfile.isLowEnd]);
+
+  useEffect(() => {
+    applyTabCloak(cloakSettings);
+  }, [cloakSettings]);
+
+  const updateCloak = useCallback((next: CloakSettings) => {
+    setCloakSettings(next);
+    saveCloakSettings(next);
+  }, []);
+
+  const toggleQuickCloak = useCallback(() => {
+    setCloakSettings((prev) => {
+      const next: CloakSettings = {
+        ...prev,
+        preset: prev.preset === 'none' ? 'docs' : 'none',
+      };
+      saveCloakSettings(next);
+      return next;
+    });
+  }, []);
+
+  // Global panic key listener (ignored while typing inside inputs/textareas)
+  useEffect(() => {
+    const key = (cloakSettings.panicKey || '').trim();
+    if (!key) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === key) {
+        e.preventDefault();
+        const dest = (cloakSettings.panicUrl || 'https://docs.google.com').trim();
+        if (/^https?:\/\//i.test(dest)) {
+          window.location.replace(dest);
+        } else {
+          window.location.replace('https://docs.google.com');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [cloakSettings.panicKey, cloakSettings.panicUrl]);
 
   // Keep LRU list of recently focused game tabs to cap simultaneous WebGL/WASM RAM usage
   useEffect(() => {
@@ -455,6 +529,7 @@ export default function App() {
       }
       const titleMap: Record<Exclude<DockSection, 'home' | 'proxy' | 'youtube' | 'music' | 'ai'>, string> = {
         games: 'Games',
+        chat: 'Chat',
         favorites: 'Favorites',
         recent: 'History',
         settings: 'Settings',
@@ -555,6 +630,11 @@ export default function App() {
     [tabs],
   );
 
+  const openChatTabItem = useMemo(
+    () => tabs.find((t) => t.kind === 'chat') || null,
+    [tabs],
+  );
+
   const residentGameTabIds = useMemo(
     () => new Set(gameAccessOrder.slice(0, perfProfile.maxResidentGameTabs)),
     [gameAccessOrder, perfProfile.maxResidentGameTabs],
@@ -571,6 +651,7 @@ export default function App() {
 
   const activeDockSection: DockSection =
     activeTab?.kind === 'games' ||
+    activeTab?.kind === 'chat' ||
     activeTab?.kind === 'music' ||
     activeTab?.kind === 'youtube' ||
     activeTab?.kind === 'ai' ||
@@ -581,6 +662,7 @@ export default function App() {
       ? activeTab.kind
       : 'home';
 
+  const displayUserName = userName || profile?.displayName || '';
   const showLoadingScreen = splashPhase !== 'done' || (loading && games.length === 0);
 
   return (
@@ -613,10 +695,14 @@ export default function App() {
         <TopTabBar
           tabs={tabs}
           activeTabId={activeTab?.id || ''}
+          cloakActive={cloakSettings.preset !== 'none'}
           onSelectTab={selectTab}
           onCloseTab={closeTab}
           onCloseOtherTabs={closeOtherTabs}
           onNewTab={openNewHomeTab}
+          onOpenUpdateLogs={() => setUpdateLogsOpen(true)}
+          onOpenAccount={openAccountModal}
+          onTriggerPanic={toggleQuickCloak}
         />
 
         {/* Active Workspace Stage */}
@@ -631,7 +717,7 @@ export default function App() {
                 transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
               >
                 <HomeStage
-                  userName={userName}
+                  userName={displayUserName}
                   use24Hour={use24Hour}
                   games={games}
                   pinnedSlugs={pinnedSlugs}
@@ -641,6 +727,8 @@ export default function App() {
                   onOpenYouTube={(input) => openYouTubeTab(input)}
                   onOpenMusic={(input) => openMusicTab(input)}
                   onOpenAI={(input) => openAITab(input)}
+                  onOpenChat={() => openSectionTab('chat')}
+                  onOpenUpdateLogs={() => setUpdateLogsOpen(true)}
                   onOpenProxy={(input) => openProxyTab(input)}
                   onAddPin={addPin}
                   onRemovePin={removePin}
@@ -689,6 +777,7 @@ export default function App() {
                   use24Hour={use24Hour}
                   backgroundSettings={backgroundSettings}
                   proxySettings={proxySettings}
+                  cloakSettings={cloakSettings}
                   performanceMode={performanceMode}
                   isLowEndActive={perfProfile.isLowEnd}
                   detectedLowEnd={perfProfile.detectedLowEnd}
@@ -716,6 +805,7 @@ export default function App() {
                       // Ignore storage quota errors
                     }
                   }}
+                  onUpdateCloak={updateCloak}
                   onUpdatePerformanceMode={(mode) => {
                     setPerformanceMode(mode);
                     try {
@@ -724,6 +814,8 @@ export default function App() {
                       // Ignore storage quota errors
                     }
                   }}
+                  onOpenAccount={openAccountModal}
+                  onOpenUpdateLogs={() => setUpdateLogsOpen(true)}
                   onResetShortcuts={() => {
                     setPinnedSlugs(DEFAULT_PINS);
                     writeStringArray(PINS_KEY, DEFAULT_PINS);
@@ -773,6 +865,13 @@ export default function App() {
             </div>
           )}
 
+          {/* Keep open Community Chat tab mounted so real-time stream stays subscribed */}
+          {openChatTabItem && (
+            <div className={activeTab?.id === openChatTabItem.id ? 'block' : 'hidden'}>
+              <ChatBrowserView lowEnd={perfProfile.isLowEnd} />
+            </div>
+          )}
+
           {/* Keep open YouTube tab mounted; pause heavy iframe player in background on low-end */}
           {openYouTubeTabItem && (
             <div className={activeTab?.id === openYouTubeTabItem.id ? 'block' : 'hidden'}>
@@ -819,6 +918,16 @@ export default function App() {
           )}
         </AnimatePresence>
 
+        {/* Vesper Account & Update Logs Modals */}
+        <AccountModal
+          open={accountModalOpen}
+          onClose={closeAccountModal}
+        />
+        <UpdateLogsModal
+          open={updateLogsOpen}
+          onClose={() => setUpdateLogsOpen(false)}
+        />
+
         {/* Floating Bottom Glass Dock */}
         <BottomDock
           activeSection={activeDockSection}
@@ -828,5 +937,15 @@ export default function App() {
         />
       </div>
     </MotionConfig>
+  );
+}
+
+export default function App() {
+  return (
+    <FirebaseErrorBoundary fallbackTitle="Vesper Workspace Error">
+      <AuthProvider>
+        <VesperWorkspace />
+      </AuthProvider>
+    </FirebaseErrorBoundary>
   );
 }

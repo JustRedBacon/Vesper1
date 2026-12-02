@@ -629,6 +629,17 @@ export async function loadUrlViaProxy(
       }
 
       if (rawHtml.trim()) {
+        if (
+          currentUrl.hostname.endsWith('duckduckgo.com') &&
+          (response.status === 202 ||
+            response.status === 403 ||
+            response.status === 429 ||
+            rawHtml.includes('anonymized error code') ||
+            rawHtml.includes('bots use DuckDuckGo') ||
+            rawHtml.includes('challenge-form'))
+        ) {
+          return await executeHttpFallback('DuckDuckGo challenge — loaded search fallback');
+        }
         const { html, title } = rewriteEpoxyHtml(rawHtml, currentUrl);
         return {
           transport: 'epoxy-tls',

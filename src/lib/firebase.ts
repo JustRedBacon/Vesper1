@@ -1,9 +1,12 @@
 import { initializeApp } from 'firebase/app';
 import {
-  GoogleAuthProvider,
+  browserLocalPersistence,
+  createUserWithEmailAndPassword,
   getAuth,
-  signInWithPopup,
+  setPersistence,
+  signInWithEmailAndPassword,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
@@ -20,9 +23,11 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+void setPersistence(auth, browserLocalPersistence).catch(() => {});
 
-const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_AUTH_PROVIDERS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
+const SYNTHETIC_EMAIL_DOMAIN = 'users.vesper.app';
 
 export enum OperationType {
   CREATE = 'create',
@@ -137,8 +142,144 @@ export interface ChatMessage {
   createdAt?: Timestamp | null;
 }
 
-export async function signInWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
+export function getFirebaseAuthErrorCode(error: unknown): string {
+  if (error && typeof error === 'object' && 'code' in error) {
+    return String((error as { code?: unknown }).code || '');
+  }
+  const msg = error instanceof Error ? error.message : String(error || '');
+  const match = msg.match(/\((auth\/[a-z0-9-]+)\)/i);
+  return match ? match[1] : '';
+}
+
+export interface FormattedAuthError {
+  code: string;
+  message: string;
+  needsProviderSetup?: boolean;
+}
+
+export function formatFirebaseAuthError(error: unknown): FormattedAuthError {
+  const code = getFirebaseAuthErrorCode(error);
+  const raw = error instanceof Error ? error.message : String(error || '');
+
+  if (
+    code === 'auth/operation-not-allowed' ||
+    raw.includes('CONFIGURATION_NOT_FOUND') ||
+    raw.includes('PASSWORD_LOGIN_DISABLED')
+  ) {
+    return {
+      code: code || 'auth/operation-not-allowed',
+      needsProviderSetup: true,
+      message:
+        'Enable the Email/Password sign-in provider in your Firebase Console under Authentication → Sign-in method.',
+    };
+  }
+
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return {
+        code,
+        message: 'That @username is already taken. Try signing in or pick a different username.',
+      };
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+      return {
+        code,
+        message: 'Incorrect username or password.',
+      };
+    case 'auth/weak-password':
+      return {
+        code,
+        message: 'Password must be at least 6 characters long.',
+      };
+    case 'auth/invalid-email':
+      return {
+        code,
+        message: 'Username must be 3–24 characters using only lowercase letters, numbers, or underscores.',
+      };
+    case 'auth/too-many-requests':
+      return {
+        code,
+        message: 'Too many sign-in attempts. Please wait a moment and try again.',
+      };
+    case 'auth/network-request-failed':
+      return {
+        code,
+        message: 'Network error contacting authentication server. Check your connection and try again.',
+      };
+    default:
+      return {
+        code,
+        message: raw || 'Unable to authenticate with Firebase.',
+      };
+  }
+}
+
+export function normalizeUsername(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 24);
+}
+
+function usernameToAuthEmail(rawUsername: string): string {
+  const clean = normalizeUsername(rawUsername);
+  if (!USERNAME_REGEX.test(clean)) {
+    throw new Error(
+      'Username must be 3–24 characters using only lowercase letters, numbers, or underscores.',
+    );
+  }
+  return `${clean}@${SYNTHETIC_EMAIL_DOMAIN}`;
+}
+
+export async function signInWithUsernamePassword(
+  rawUsername: string,
+  password: string,
+) {
+  const email = usernameToAuthEmail(rawUsername);
+  if (!password || password.length < 6) {
+    throw new Error('Password must be at least 6 characters long.');
+  }
+  return signInWithEmailAndPassword(auth, email, password);
+}
+
+export async function signUpWithUsernamePassword(input: {
+  username: string;
+  password: string;
+  displayName?: string;
+  avatarColor?: string;
+  bio?: string;
+}) {
+  const cleanUsername = normalizeUsername(input.username);
+  const email = usernameToAuthEmail(cleanUsername);
+  if (!input.password || input.password.length < 6) {
+    throw new Error('Password must be at least 6 characters long.');
+  }
+
+  const displayName = (input.displayName || cleanUsername).trim().slice(0, 40) || cleanUsername;
+  const avatarColor =
+    input.avatarColor && AVATAR_COLOR_REGEX.test(input.avatarColor)
+      ? input.avatarColor
+      : AVATAR_COLORS[0];
+  const bio = (input.bio || '').trim().slice(0, 160);
+
+  const cred = await createUserWithEmailAndPassword(auth, email, input.password);
+  await updateProfile(cred.user, { displayName }).catch(() => {});
+  await ensurePrivateAccountRecord(cred.user);
+  await saveUserProfile(
+    cred.user.uid,
+    {
+      username: cleanUsername,
+      displayName,
+      avatarColor,
+      bio,
+    },
+    true,
+  );
+  return cred.user;
 }
 
 export async function signOutAccount() {
@@ -157,14 +298,6 @@ export async function ensurePrivateAccountRecord(user: User) {
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
-}
-
-export function normalizeUsername(raw: string): string {
-  return raw
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 24);
 }
 
 export async function saveUserProfile(

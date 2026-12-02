@@ -14,20 +14,16 @@ service cloud.firestore {
     }
 
     function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return request.auth != null && request.auth.uid is string;
     }
 
     function isOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function isAdmin() {
-      return isVerifiedUser() && (
-        request.auth.token.email == 'pichzachary@gmail.com' ||
+      return isSignedIn() && (
+        (request.auth.token.email == 'pichzachary@gmail.com' && request.auth.token.email_verified == true) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -105,8 +101,8 @@ service cloud.firestore {
     }
 
     match /profiles/{userId} {
-      allow get: if isValidId(userId) && isVerifiedUser();
-      allow list: if isVerifiedUser() && resource.data.uid is string;
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.uid is string;
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isValidProfile(incoming(), userId)
@@ -140,19 +136,19 @@ service cloud.firestore {
 
     match /channels/{channelId} {
       allow get: if isValidId(channelId)
-        && isVerifiedUser()
+        && isSignedIn()
         && (
           resource == null ||
           existing().visibility == 'public' ||
           (existing().visibility == 'dm' && request.auth.uid in existing().memberUids)
         );
-      allow list: if isVerifiedUser()
+      allow list: if isSignedIn()
         && (
           resource.data.visibility == 'public' ||
           (resource.data.visibility == 'dm' && request.auth.uid in resource.data.memberUids)
         );
       allow create: if isValidId(channelId)
-        && isVerifiedUser()
+        && isSignedIn()
         && isValidChannel(incoming(), channelId)
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
@@ -163,7 +159,7 @@ service cloud.firestore {
           (incoming().visibility == 'dm' && request.auth.uid in incoming().memberUids)
         );
       allow update: if isValidId(channelId)
-        && isVerifiedUser()
+        && isSignedIn()
         && isValidChannel(incoming(), channelId)
         && hasValidProfile(request.auth.uid)
         && incoming().id == existing().id
@@ -183,18 +179,18 @@ service cloud.firestore {
 
       match /messages/{messageId} {
         allow get: if isValidId(channelId) && isValidId(messageId)
-          && isVerifiedUser()
+          && isSignedIn()
           && (
             existing().channelVisibility == 'public' ||
             (existing().channelVisibility == 'dm' && request.auth.uid in existing().allowedUids)
           );
-        allow list: if isVerifiedUser()
+        allow list: if isSignedIn()
           && (
             resource.data.channelVisibility == 'public' ||
             (resource.data.channelVisibility == 'dm' && request.auth.uid in resource.data.allowedUids)
           );
         allow create: if isValidId(channelId) && isValidId(messageId)
-          && isVerifiedUser()
+          && isSignedIn()
           && isValidMessage(incoming(), channelId)
           && incoming().authorUid == request.auth.uid
           && incoming().createdAt == request.time
@@ -208,7 +204,7 @@ service cloud.firestore {
           );
         allow update: if false;
         allow delete: if isValidId(channelId) && isValidId(messageId)
-          && isVerifiedUser()
+          && isSignedIn()
           && (existing().authorUid == request.auth.uid || isAdmin());
       }
     }

@@ -6,6 +6,9 @@
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
     { "source": "/_assets_cdn/(.*)", "destination": "/api/index" },
+    { "source": "/_chilibowl/(.*)", "destination": "/api/index" },
+    { "source": "/_flash/(.*)", "destination": "/api/index" },
+    { "source": "/_ellieeet/(.*)", "destination": "/api/index" },
     { "source": "/misc/(.*)", "destination": "/api/index" },
     { "source": "/img/(.*)", "destination": "/api/index" },
     { "source": "/assets/js/(.*)", "destination": "/api/index" },
@@ -16,6 +19,16 @@
     { "source": "/assets/apps/(.*)", "destination": "/api/index" },
     { "source": "/assets/harry-potter/(.*)", "destination": "/api/index" },
     { "source": "/assets/sj/(.*)", "destination": "/api/index" },
-    { "source": "/((?!api/|_assets_cdn/|misc/|img/|assets/|src/).*)", "destination": "/index.html" }
+    { "source": "/__/auth/(.*)", "destination": "https://trim-bebop-9ds98.firebaseapp.com/__/auth/$1" },
+    { "source": "/__/firebase/(.*)", "destination": "https://trim-bebop-9ds98.firebaseapp.com/__/firebase/$1" },
+    { "source": "/((?!api/|_assets_cdn/|_chilibowl/|_flash/|_ellieeet/|misc/|img/|assets/|src/|__/.*).*)", "destination": "/index.html" }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups" }
+      ]
+    }
   ]
 }

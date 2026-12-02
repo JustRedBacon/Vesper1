@@ -13,7 +13,7 @@ export const VESPER_UPDATE_LOGS: UpdateRelease[] = [
     date: 'December 2, 2026',
     headline: 'Multi-Repo Arcade, Accounts & Live Chat, Tab Cloaking, and V2 Visual Refresh',
     highlights: [
-      'Merged game libraries from Selenite, ChiliBowl Flash, Offline Flash Games, and Ellieeet Flash Classics alongside the core archive with automatic duplicate removal.',
+      'Merged game libraries from ChiliBowl Flash, Offline Flash Games, and Ellieeet Flash Classics alongside the core archive with automatic duplicate removal and custom generated cover artwork.',
       'Added built-in Ruffle Flash player support so classic SWF games run cleanly and save progress locally.',
       'Launched Vesper Accounts & Real-Time Chat with public topic channels and private 1-on-1 direct messages.',
       'Added Tab Cloaking presets (Google Docs, Classroom, Drive, Canvas, Khan Academy), custom title/icon cloaks, panic key trigger, and about:blank stealth launch.',

@@ -14,10 +14,13 @@ import {
   auth,
   db,
   ensurePrivateAccountRecord,
+  formatFirebaseAuthError,
   handleFirestoreError,
   OperationType,
-  signInWithGoogle,
+  signInWithUsernamePassword,
   signOutAccount,
+  signUpWithUsernamePassword,
+  type FormattedAuthError,
   type UserProfile,
 } from './firebase';
 
@@ -26,10 +29,19 @@ interface AuthContextValue {
   profile: UserProfile | null;
   authReady: boolean;
   profileLoading: boolean;
+  authError: FormattedAuthError | null;
+  clearAuthError: () => void;
   accountModalOpen: boolean;
   openAccountModal: () => void;
   closeAccountModal: () => void;
-  signIn: () => Promise<void>;
+  signInWithPassword: (username: string, password: string) => Promise<void>;
+  createAccount: (input: {
+    username: string;
+    password: string;
+    displayName?: string;
+    avatarColor?: string;
+    bio?: string;
+  }) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -78,13 +90,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [profileLoading, setProfileLoading] = useState(false);
+  const [authError, setAuthError] = useState<FormattedAuthError | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
-      if (!nextUser) {
+      if (nextUser) {
+        setAuthError(null);
+      } else {
         setProfile(null);
         setProfileLoading(false);
       }
@@ -117,15 +132,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return unsub;
   }, [authReady, user]);
 
-  const signIn = useCallback(async () => {
-    await signInWithGoogle();
+  const signInWithPassword = useCallback(async (username: string, password: string) => {
+    setAuthError(null);
+    try {
+      await signInWithUsernamePassword(username, password);
+    } catch (err) {
+      const formatted = formatFirebaseAuthError(err);
+      setAuthError(formatted);
+      throw err;
+    }
   }, []);
+
+  const createAccount = useCallback(
+    async (input: {
+      username: string;
+      password: string;
+      displayName?: string;
+      avatarColor?: string;
+      bio?: string;
+    }) => {
+      setAuthError(null);
+      try {
+        await signUpWithUsernamePassword(input);
+      } catch (err) {
+        const formatted = formatFirebaseAuthError(err);
+        setAuthError(formatted);
+        throw err;
+      }
+    },
+    [],
+  );
 
   const signOut = useCallback(async () => {
     await signOutAccount();
     setProfile(null);
+    setAuthError(null);
   }, []);
 
+  const clearAuthError = useCallback(() => setAuthError(null), []);
   const openAccountModal = useCallback(() => setAccountModalOpen(true), []);
   const closeAccountModal = useCallback(() => setAccountModalOpen(false), []);
 
@@ -136,10 +180,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         profile,
         authReady,
         profileLoading,
+        authError,
+        clearAuthError,
         accountModalOpen,
         openAccountModal,
         closeAccountModal,
-        signIn,
+        signInWithPassword,
+        createAccount,
         signOut,
       }}
     >

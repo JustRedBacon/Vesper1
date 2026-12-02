@@ -336,8 +336,6 @@ async function getRawCatalog(): Promise<Raw55GmsEntry[]> {
   }
 }
 
-const SELENITE_RAW_BASE =
-  "https://raw.githubusercontent.com/selenite-cc/selenite-old/main";
 const CHILIBOWL_RAW_BASE =
   "https://raw.githubusercontent.com/CBGamesdev/chilibowlflash/main";
 
@@ -413,31 +411,305 @@ function canonicalGameKey(rawName: string): string {
   return aliases[resolved] || resolved;
 }
 
-async function fetchSeleniteEntries(): Promise<
-  Array<{ name: string; image: string; directory: string }>
-> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8_000);
-  try {
-    const resp = await fetch(`${SELENITE_RAW_BASE}/games.json`, {
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!resp.ok) return [];
-    const data = await resp.json();
-    return Array.isArray(data)
-      ? data.filter(
-          (x) =>
-            x &&
-            typeof x.name === "string" &&
-            typeof x.directory === "string" &&
-            !x.directory.includes(".."),
-        )
-      : [];
-  } catch {
-    clearTimeout(timer);
-    return [];
+function inferCoverPlatformBadge(name: string, playUrl: string): string {
+  const m = /\((GBA|NES|N64|SNES|DS)\)/i.exec(name);
+  if (m) {
+    const tag = m[1].toUpperCase();
+    return tag === "DS" ? "NDS" : tag;
   }
+  if (
+    playUrl.includes("/api/flash-player") ||
+    playUrl.includes("/_flash/") ||
+    playUrl.includes("/_ellieeet/")
+  ) {
+    return "FLASH";
+  }
+  return "ARCADE";
+}
+
+function escapeCoverXml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function hashCoverSeed(str: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function wrapCoverLines(rawTitle: string): string[] {
+  const cleaned = rawTitle
+    .replace(/\s*\((?:GBA|NES|N64|SNES|DS)\)\s*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim() || rawTitle.trim();
+  const words = cleaned.split(" ");
+  const lines: string[] = [];
+  let cur = "";
+  for (const w of words) {
+    const candidate = cur ? `${cur} ${w}` : w;
+    if (candidate.length <= 18) {
+      cur = candidate;
+    } else {
+      if (cur) lines.push(cur);
+      cur = w;
+      if (lines.length === 1 && cur.length > 18) {
+        cur = `${cur.slice(0, 17)}…`;
+        break;
+      }
+    }
+  }
+  if (cur && lines.length < 2) lines.push(cur);
+  if (lines.length > 2) lines.length = 2;
+  return lines;
+}
+
+function renderGameCoverSvg(opts: {
+  slug: string;
+  title: string;
+  category: string;
+  badge: string;
+}): string {
+  const key = `${opts.slug} ${opts.title}`.toLowerCase();
+  const seed = hashCoverSeed(`${opts.slug}:${opts.title}`);
+
+  type Palette = { bg1: string; bg2: string; accent: string; glow: string; rim: string };
+  const palettes: Palette[] = [
+    { bg1: "#2d1238", bg2: "#100818", accent: "#f472b6", glow: "#c084fc", rim: "#fbcfe8" },
+    { bg1: "#0f2747", bg2: "#07101f", accent: "#38bdf8", glow: "#6366f1", rim: "#bae6fd" },
+    { bg1: "#3b1419", bg2: "#14070b", accent: "#ef4444", glow: "#fb923c", rim: "#fecaca" },
+    { bg1: "#0e312a", bg2: "#061412", accent: "#34d399", glow: "#2dd4bf", rim: "#a7f3d0" },
+    { bg1: "#352110", bg2: "#140c06", accent: "#fbbf24", glow: "#f97316", rim: "#fde68a" },
+    { bg1: "#211d49", bg2: "#0b0a1d", accent: "#a78bfa", glow: "#ec4899", rim: "#ddd6fe" },
+  ];
+
+  let pal = palettes[seed % palettes.length];
+  let motif = "";
+
+  if (/emerald|pokemon/.test(key)) {
+    pal = { bg1: "#0c3b2a", bg2: "#051711", accent: "#34d399", glow: "#10b981", rim: "#a7f3d0" };
+    motif = `
+      <polygon points="200,56 244,98 244,148 200,190 156,148 156,98" fill="#10b981" fill-opacity="0.28" stroke="#6ee7b7" stroke-width="3"/>
+      <polygon points="200,74 228,104 228,142 200,172 172,142 172,104" fill="#34d399" fill-opacity="0.55" stroke="#ecfdf5" stroke-width="2"/>
+      <line x1="156" y1="123" x2="244" y2="123" stroke="#ecfdf5" stroke-width="4" stroke-opacity="0.75"/>
+      <circle cx="200" cy="123" r="14" fill="#064e3b" stroke="#ecfdf5" stroke-width="3.5"/>
+      <circle cx="200" cy="123" r="5" fill="#a7f3d0"/>`;
+  } else if (/mario kart/.test(key)) {
+    pal = { bg1: "#3c1322", bg2: "#120713", accent: "#ef4444", glow: "#facc15", rim: "#fde047" };
+    motif = `
+      <circle cx="200" cy="122" r="52" fill="#18181b" stroke="#f8fafc" stroke-width="6"/>
+      <circle cx="200" cy="122" r="34" fill="#27272a" stroke="#ef4444" stroke-width="4"/>
+      <circle cx="200" cy="122" r="14" fill="#facc15"/>
+      <path d="M166 122 L148 122 M252 122 L234 122 M200 70 L200 88 M200 156 L200 174" stroke="#f8fafc" stroke-width="4" stroke-linecap="round"/>`;
+  } else if (/mario|mari0/.test(key)) {
+    pal =
+      seed % 2 === 0
+        ? { bg1: "#451319", bg2: "#14070b", accent: "#ef4444", glow: "#f59e0b", rim: "#fecaca" }
+        : { bg1: "#182854", bg2: "#090f24", accent: "#f87171", glow: "#38bdf8", rim: "#fde047" };
+    motif = `
+      <path d="M144 128 C144 84 256 84 256 128 Z" fill="#ef4444" stroke="#fecaca" stroke-width="3"/>
+      <path d="M138 128 Q200 118 266 134 Q256 148 144 142 Z" fill="#b91c1c"/>
+      <circle cx="200" cy="105" r="20" fill="#ffffff"/>
+      <path d="M189 114 L189 96 L200 107 L211 96 L211 114" fill="none" stroke="#dc2626" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+  } else if (/donkey kong/.test(key)) {
+    pal = { bg1: "#42210b", bg2: "#140b05", accent: "#f59e0b", glow: "#ef4444", rim: "#fde68a" };
+    motif = `
+      <rect x="156" y="72" width="88" height="100" rx="22" fill="#92400e" stroke="#f59e0b" stroke-width="3.5"/>
+      <line x1="158" y1="96" x2="242" y2="96" stroke="#fde68a" stroke-width="5"/>
+      <line x1="158" y1="148" x2="242" y2="148" stroke="#fde68a" stroke-width="5"/>
+      <text x="200" y="131" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="900" font-size="26" fill="#fef3c7">DK</text>`;
+  } else if (/sonic/.test(key)) {
+    pal = { bg1: "#102e63", bg2: "#061026", accent: "#38bdf8", glow: "#facc15", rim: "#bae6fd" };
+    motif = `
+      <circle cx="200" cy="122" r="46" fill="none" stroke="#facc15" stroke-width="12"/>
+      <circle cx="200" cy="122" r="46" fill="none" stroke="#fef08a" stroke-width="3" stroke-dasharray="22 14"/>
+      <polygon points="154,104 128,116 150,126 124,142 158,144" fill="#38bdf8"/>`;
+  } else if (/portal/.test(key)) {
+    pal = { bg1: "#11253a", bg2: "#080d18", accent: "#38bdf8", glow: "#f97316", rim: "#e0f2fe" };
+    motif = `
+      <ellipse cx="164" cy="124" rx="22" ry="44" fill="#0284c7" fill-opacity="0.28" stroke="#38bdf8" stroke-width="5"/>
+      <ellipse cx="236" cy="124" rx="22" ry="44" fill="#ea580c" fill-opacity="0.28" stroke="#fb923c" stroke-width="5"/>
+      <rect x="184" y="108" width="32" height="32" rx="4" fill="#e2e8f0" stroke="#94a3b8" stroke-width="2.5"/>
+      <circle cx="200" cy="124" r="6" fill="#f472b6"/>`;
+  } else if (/bloxorz/.test(key)) {
+    pal = { bg1: "#2c1e16", bg2: "#0e0a08", accent: "#f97316", glow: "#fbbf24", rim: "#fed7aa" };
+    motif = `
+      <polygon points="200,72 246,96 200,120 154,96" fill="#fb923c" stroke="#fed7aa" stroke-width="2.5"/>
+      <polygon points="154,96 200,120 200,174 154,150" fill="#c2410c" stroke="#fed7aa" stroke-width="2.5"/>
+      <polygon points="246,96 200,120 200,174 246,150" fill="#ea580c" stroke="#fed7aa" stroke-width="2.5"/>`;
+  } else if (/2048/.test(key)) {
+    pal = { bg1: "#3a2a0b", bg2: "#130f06", accent: "#facc15", glow: "#f59e0b", rim: "#fef08a" };
+    motif = `
+      <rect x="148" y="72" width="48" height="48" rx="9" fill="#fde047"/>
+      <rect x="204" y="72" width="48" height="48" rx="9" fill="#fb923c"/>
+      <rect x="148" y="128" width="48" height="48" rx="9" fill="#f59e0b"/>
+      <rect x="204" y="128" width="48" height="48" rx="9" fill="#ef4444"/>
+      <text x="172" y="104" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="900" font-size="22" fill="#422006">2</text>
+      <text x="228" y="104" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="900" font-size="22" fill="#ffffff">0</text>
+      <text x="172" y="160" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="900" font-size="22" fill="#ffffff">4</text>
+      <text x="228" y="160" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="900" font-size="22" fill="#ffffff">8</text>`;
+  } else if (/fireboy|watergirl/.test(key)) {
+    const isCrystal = /crystal/.test(key);
+    const isForest = /forest/.test(key);
+    const isIce = /ice/.test(key);
+    pal = isCrystal
+      ? { bg1: "#2b1644", bg2: "#0d0819", accent: "#c084fc", glow: "#38bdf8", rim: "#e9d5ff" }
+      : isForest
+        ? { bg1: "#113322", bg2: "#07130d", accent: "#4ade80", glow: "#fb923c", rim: "#bbf7d0" }
+        : isIce
+          ? { bg1: "#0f2e49", bg2: "#07121e", accent: "#7dd3fc", glow: "#f97316", rim: "#e0f2fe" }
+          : { bg1: "#3b2c10", bg2: "#130f07", accent: "#fde047", glow: "#38bdf8", rim: "#fef9c3" };
+    motif = `
+      <path d="M168 164 C144 164 142 132 162 110 C164 94 176 80 174 68 C192 84 196 104 190 116 C198 106 202 126 196 144 C192 158 182 164 168 164 Z" fill="#f97316" stroke="#fed7aa" stroke-width="2.5"/>
+      <path d="M234 74 C252 104 260 124 260 140 C260 156 248 166 234 166 C220 166 208 156 208 140 C208 124 216 104 234 74 Z" fill="#38bdf8" stroke="#bae6fd" stroke-width="2.5"/>`;
+  } else if (/earn to die/.test(key)) {
+    const variant = /2012 part 2/.test(key) ? 3 : /2012/.test(key) ? 2 : /2/.test(key) ? 1 : 0;
+    const accents = ["#fb923c", "#ef4444", "#eab308", "#f43f5e"];
+    pal = { bg1: "#3b1c0e", bg2: "#120906", accent: accents[variant], glow: "#fbbf24", rim: "#fed7aa" };
+    motif = `
+      <path d="M132 140 L152 104 L214 104 L244 124 L268 128 L264 148 L132 148 Z" fill="#3f3f46" stroke="${accents[variant]}" stroke-width="3"/>
+      <circle cx="164" cy="152" r="19" fill="#18181b" stroke="#f4f4f5" stroke-width="4"/>
+      <circle cx="238" cy="152" r="19" fill="#18181b" stroke="#f4f4f5" stroke-width="4"/>
+      <circle cx="164" cy="152" r="7" fill="${accents[variant]}"/>
+      <circle cx="238" cy="152" r="7" fill="${accents[variant]}"/>
+      <polygon points="244,104 276,94 262,118" fill="#fbbf24"/>`;
+  } else if (/nyan cat/.test(key)) {
+    pal = { bg1: "#12214f", bg2: "#05091d", accent: "#f472b6", glow: "#38bdf8", rim: "#fbcfe8" };
+    motif = `
+      <rect x="116" y="98" width="70" height="8" fill="#ef4444"/>
+      <rect x="116" y="106" width="70" height="8" fill="#fb923c"/>
+      <rect x="116" y="114" width="70" height="8" fill="#facc15"/>
+      <rect x="116" y="122" width="70" height="8" fill="#4ade80"/>
+      <rect x="116" y="130" width="70" height="8" fill="#38bdf8"/>
+      <rect x="116" y="138" width="70" height="8" fill="#a855f7"/>
+      <rect x="176" y="96" width="66" height="50" rx="10" fill="#fde68a"/>
+      <rect x="183" y="102" width="52" height="38" rx="7" fill="#f472b6"/>
+      <circle cx="242" cy="126" r="18" fill="#94a3b8"/>
+      <circle cx="237" cy="123" r="3" fill="#0f172a"/>
+      <circle cx="249" cy="123" r="3" fill="#0f172a"/>`;
+  } else if (/shark/.test(key)) {
+    const isMiami = /miami/.test(key);
+    pal = isMiami
+      ? { bg1: "#143547", bg2: "#07111d", accent: "#2dd4bf", glow: "#f472b6", rim: "#99f6e4" }
+      : { bg1: "#192647", bg2: "#080d1a", accent: "#60a5fa", glow: "#f43f5e", rim: "#bfdbfe" };
+    motif = `
+      <path d="M168 148 Q186 78 228 74 Q212 114 234 148 Z" fill="#94a3b8" stroke="#f8fafc" stroke-width="3"/>
+      <path d="M126 150 Q150 138 174 150 Q198 162 222 150 Q246 138 274 150" fill="none" stroke="${pal.accent}" stroke-width="5" stroke-linecap="round"/>`;
+  } else if (/chess/.test(key)) {
+    pal = { bg1: "#1f2437", bg2: "#0b0d15", accent: "#e2e8f0", glow: "#818cf8", rim: "#f8fafc" };
+    motif = `
+      <rect x="150" y="72" width="100" height="100" rx="14" fill="#1e293b" stroke="#94a3b8" stroke-width="2.5"/>
+      <path d="M180 156 L224 156 L218 134 C216 118 228 106 222 92 C214 82 192 86 184 98 L174 114 L188 120 L196 112 C194 128 182 138 180 156 Z" fill="#f8fafc"/>`;
+  } else if (/blackjack/.test(key)) {
+    pal = { bg1: "#103524", bg2: "#06140d", accent: "#4ade80", glow: "#ef4444", rim: "#f8fafc" };
+    motif = `
+      <g transform="rotate(-10 186 122)"><rect x="158" y="80" width="54" height="80" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/></g>
+      <g transform="rotate(8 214 122)"><rect x="188" y="80" width="54" height="80" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/><text x="215" y="130" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="900" font-size="30" fill="#111827">21</text></g>`;
+  } else if (/doom|wolfenstein|contra|commando|goldeneye|wasted sky|synj/.test(key)) {
+    pal = { bg1: "#421114", bg2: "#130608", accent: "#ef4444", glow: "#f59e0b", rim: "#fecaca" };
+    motif = `
+      <circle cx="200" cy="122" r="46" fill="none" stroke="#ef4444" stroke-width="4" stroke-dasharray="18 10"/>
+      <circle cx="200" cy="122" r="24" fill="none" stroke="#fca5a5" stroke-width="2.5"/>
+      <line x1="200" y1="66" x2="200" y2="96" stroke="#fef2f2" stroke-width="3.5"/>
+      <line x1="200" y1="148" x2="200" y2="178" stroke="#fef2f2" stroke-width="3.5"/>
+      <line x1="144" y1="122" x2="174" y2="122" stroke="#fef2f2" stroke-width="3.5"/>
+      <line x1="226" y1="122" x2="256" y2="122" stroke="#fef2f2" stroke-width="3.5"/>
+      <circle cx="200" cy="122" r="5" fill="#facc15"/>`;
+  } else if (/papa|pastaria/.test(key)) {
+    pal = { bg1: "#421e10", bg2: "#170a06", accent: "#fbbf24", glow: "#ef4444", rim: "#fef3c7" };
+    motif = `
+      <path d="M168 118 C154 114 154 90 172 86 C178 70 222 70 228 86 C246 90 246 114 232 118 L230 144 L170 144 Z" fill="#ffffff" stroke="#fde68a" stroke-width="2.5"/>
+      <rect x="168" y="144" width="64" height="14" rx="4" fill="#ef4444"/>`;
+  } else if (/batman|watchmen/.test(key)) {
+    pal = { bg1: "#252136", bg2: "#0a0910", accent: "#facc15", glow: "#818cf8", rim: "#fef08a" };
+    motif = `
+      <ellipse cx="200" cy="122" rx="56" ry="38" fill="#facc15"/>
+      <path d="M160 122 Q178 96 192 112 L200 94 L208 112 Q222 96 240 122 Q222 134 212 126 L200 144 L188 126 Q178 134 160 122 Z" fill="#09090b"/>`;
+  } else if (/street fighter|mortal kombat|punch out|wwf|bloody rage|hobo|dad n|electricman|color combat/.test(key)) {
+    pal = { bg1: "#3d122d", bg2: "#11060f", accent: "#f43f5e", glow: "#facc15", rim: "#fecdd3" };
+    motif = `
+      <polygon points="212,68 172,126 198,126 186,174 230,114 202,114" fill="#facc15" stroke="#fef08a" stroke-width="2.5"/>
+      <circle cx="200" cy="122" r="50" fill="none" stroke="#f43f5e" stroke-width="3" stroke-opacity="0.6"/>`;
+  } else if (/minicraft|voxel/.test(key)) {
+    pal = { bg1: "#14351e", bg2: "#061209", accent: "#4ade80", glow: "#a3e635", rim: "#dcfce7" };
+    motif = `
+      <rect x="160" y="82" width="80" height="80" rx="10" fill="#78350f" stroke="#bbf7d0" stroke-width="2.5"/>
+      <path d="M160 82 H240 V106 L226 114 L214 104 L200 116 L186 104 L172 114 L160 106 Z" fill="#22c55e"/>`;
+  } else if (/dinosaur|duck|fly guy|yeti|pingu/.test(key)) {
+    pal = { bg1: "#142c44", bg2: "#07101b", accent: "#38bdf8", glow: "#fde047", rim: "#e0f2fe" };
+    motif = `
+      <path d="M150 132 C164 100 198 86 234 94 C218 112 222 126 244 128 C218 148 184 156 150 132 Z" fill="#38bdf8" stroke="#e0f2fe" stroke-width="3"/>
+      <circle cx="212" cy="108" r="4" fill="#0f172a"/>`;
+  } else if (/nba|mini putt|apple shooter/.test(key)) {
+    pal = { bg1: "#3b1c0e", bg2: "#120906", accent: "#fb923c", glow: "#4ade80", rim: "#fed7aa" };
+    motif = `
+      <circle cx="200" cy="122" r="42" fill="#ea580c" stroke="#fed7aa" stroke-width="3"/>
+      <path d="M158 122 H242 M200 80 V164 M170 92 Q200 122 170 152 M230 92 Q200 122 230 152" fill="none" stroke="#431407" stroke-width="3"/>`;
+  } else if (/prison|diamond/.test(key)) {
+    pal = { bg1: "#112f42", bg2: "#06111a", accent: "#38bdf8", glow: "#a5f3fc", rim: "#ecfeff" };
+    motif = `
+      <polygon points="174,84 226,84 248,112 200,166 152,112" fill="#38bdf8" fill-opacity="0.7" stroke="#ecfeff" stroke-width="3"/>
+      <line x1="152" y1="112" x2="248" y2="112" stroke="#ecfeff" stroke-width="2.5"/>
+      <polyline points="174,84 200,112 226,84" fill="none" stroke="#ecfeff" stroke-width="2"/>`;
+  } else {
+    motif = `
+      <polygon points="200,72 246,98 246,146 200,172 154,146 154,98" fill="${pal.accent}" fill-opacity="0.24" stroke="${pal.rim}" stroke-width="3"/>
+      <polygon points="186,102 226,122 186,142" fill="${pal.rim}"/>`;
+  }
+
+  const lines = wrapCoverLines(opts.title);
+  const badgeText = escapeCoverXml(opts.badge.slice(0, 8));
+  const categoryText = escapeCoverXml(opts.category.slice(0, 22));
+  const line1 = escapeCoverXml(lines[0] || opts.title);
+  const line2 = lines[1] ? escapeCoverXml(lines[1]) : "";
+  const titleY1 = line2 ? 236 : 252;
+  const gradId = `g_${seed.toString(36)}`;
+  const glowId = `r_${seed.toString(36)}`;
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" width="400" height="300">
+  <defs>
+    <linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="${pal.bg1}"/>
+      <stop offset="100%" stop-color="${pal.bg2}"/>
+    </linearGradient>
+    <radialGradient id="${glowId}" cx="50%" cy="40%" r="55%">
+      <stop offset="0%" stop-color="${pal.glow}" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="${pal.bg2}" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="scrim_${seed.toString(36)}" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#05040a" stop-opacity="0"/>
+      <stop offset="55%" stop-color="#05040a" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#05040a" stop-opacity="0.96"/>
+    </linearGradient>
+  </defs>
+  <rect width="400" height="300" fill="url(#${gradId})"/>
+  <rect width="400" height="300" fill="url(#${glowId})"/>
+  <g opacity="0.14" stroke="#ffffff" stroke-width="1">
+    <line x1="0" y1="60" x2="400" y2="60"/>
+    <line x1="0" y1="120" x2="400" y2="120"/>
+    <line x1="0" y1="180" x2="400" y2="180"/>
+    <line x1="80" y1="0" x2="80" y2="210"/>
+    <line x1="160" y1="0" x2="160" y2="210"/>
+    <line x1="240" y1="0" x2="240" y2="210"/>
+    <line x1="320" y1="0" x2="320" y2="210"/>
+  </g>
+  <circle cx="200" cy="122" r="66" fill="${pal.accent}" fill-opacity="0.12" stroke="${pal.accent}" stroke-opacity="0.32" stroke-width="1.5"/>
+  ${motif}
+  <rect x="0" y="164" width="400" height="136" fill="url(#scrim_${seed.toString(36)})"/>
+  <rect x="18" y="16" width="${Math.max(54, badgeText.length * 9 + 20)}" height="24" rx="12" fill="#09080f" fill-opacity="0.72" stroke="${pal.accent}" stroke-opacity="0.65" stroke-width="1"/>
+  <text x="${18 + Math.max(54, badgeText.length * 9 + 20) / 2}" y="32" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="700" font-size="11" letter-spacing="1.2" fill="${pal.rim}">${badgeText}</text>
+  <text x="200" y="${titleY1}" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="22" fill="#ffffff">${line1}</text>
+  ${line2 ? `<text x="200" y="262" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="22" fill="#ffffff">${line2}</text>` : ""}
+  <text x="200" y="284" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="600" font-size="11" letter-spacing="0.6" fill="#cbd5e1" fill-opacity="0.82">${categoryText}</text>
+</svg>`;
 }
 
 async function fetchChilibowlEntries(): Promise<
@@ -484,14 +756,12 @@ async function getCatalog(): Promise<NormalizedGame[]> {
     }));
   }
 
-  const [rawListRes, seleniteRes, chilibowlRes] = await Promise.allSettled([
+  const [rawListRes, chilibowlRes] = await Promise.allSettled([
     getRawCatalog(),
-    fetchSeleniteEntries(),
     fetchChilibowlEntries(),
   ]);
 
   const rawList = rawListRes.status === "fulfilled" ? rawListRes.value : [];
-  const seleniteList = seleniteRes.status === "fulfilled" ? seleniteRes.value : [];
   const chilibowlList = chilibowlRes.status === "fulfilled" ? chilibowlRes.value : [];
 
   const seenSlugs = new Set<string>();
@@ -507,12 +777,17 @@ async function getCatalog(): Promise<NormalizedGame[]> {
     const baseSlug = slugify(cleanName);
     if (seenSlugs.has(baseSlug)) return false;
 
+    const resolvedImage = entry.image.trim()
+      ? entry.image.trim()
+      : `/api/game-cover/${encodeURIComponent(baseSlug)}.svg?t=${encodeURIComponent(cleanName)}&c=${encodeURIComponent(entry.category)}&b=${encodeURIComponent(inferCoverPlatformBadge(cleanName, entry.playUrl))}`;
+
     seenKeys.add(canon);
     seenSlugs.add(baseSlug);
     normalized.push({
       ...entry,
       slug: baseSlug,
       name: cleanName,
+      image: resolvedImage,
       plays: playStats[baseSlug] || 0,
     });
     return true;
@@ -550,28 +825,7 @@ async function getCatalog(): Promise<NormalizedGame[]> {
     });
   }
 
-  // 2. selenite-cc/selenite-old (deduplicated)
-  for (const item of seleniteList) {
-    const dir = item.directory.replace(/^\/+|\/+$/g, "");
-    if (!dir) continue;
-    const imgRel =
-      typeof item.image === "string" && item.image.trim()
-        ? item.image.replace(/^\/+/, "")
-        : "";
-    registerGame({
-      slug: slugify(item.name),
-      name: item.name,
-      author: "Selenite Archive",
-      category: classifyGame(item.name, dir),
-      image: imgRel ? `/_selenite/${dir}/${imgRel}` : "",
-      playUrl: `/_selenite/${dir}/index.html`,
-      folder: dir,
-      featured: false,
-      isExternal: false,
-    });
-  }
-
-  // 3. CBGamesdev/chilibowlflash (HTML, Ruffle Flash, GBA/N64/SNES/DS - deduplicated)
+  // 2. CBGamesdev/chilibowlflash (HTML, Ruffle Flash, GBA/N64/SNES/DS - deduplicated)
   for (const item of chilibowlList) {
     const cleanHref = item.href.replace(/^\/+/, "");
     const isSwf = /\.swf$/i.test(cleanHref);
@@ -591,7 +845,7 @@ async function getCatalog(): Promise<NormalizedGame[]> {
     });
   }
 
-  // 4. Steve-Tech/Offline-Flash-Games (Ruffle SWF archive - deduplicated)
+  // 3. Steve-Tech/Offline-Flash-Games (Ruffle SWF archive - deduplicated)
   for (const swf of OFFLINE_FLASH_GAMES) {
     registerGame({
       slug: slugify(swf.name),
@@ -606,7 +860,7 @@ async function getCatalog(): Promise<NormalizedGame[]> {
     });
   }
 
-  // 5. ellieeet123/ellieeet123.github.io (Ruffle SWF classics - deduplicated)
+  // 4. ellieeet123/ellieeet123.github.io (Ruffle SWF classics - deduplicated)
   for (const swf of ELLIEEET_FLASH_GAMES) {
     registerGame({
       slug: slugify(swf.name),
@@ -1260,12 +1514,226 @@ function rewriteProxyCss(css: string, base: URL, proxyOrigin = ""): string {
   });
 }
 
+function rewriteLocationAssignments(code: string): string {
+  if (!code || !code.includes("location")) return code;
+  const hasLocalLocationShadow =
+    /\b(?:var|let|const)\s+location\b|\bfunction\s*[a-zA-Z0-9_$]*\s*\([^)]*\blocation\b/.test(
+      code,
+    );
+  let out = "";
+  let i = 0;
+  const n = code.length;
+  let canStartRegex = true;
+
+  const isIdentStart = (ch: string) => /[a-zA-Z_$]/.test(ch);
+  const isIdentChar = (ch: string) => /[a-zA-Z0-9_$]/.test(ch);
+  const regexPrevKeywords = new Set([
+    "return",
+    "case",
+    "throw",
+    "else",
+    "do",
+    "typeof",
+    "void",
+    "delete",
+    "in",
+    "of",
+    "instanceof",
+    "new",
+    "yield",
+    "await",
+  ]);
+
+  while (i < n) {
+    const ch = code[i];
+
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      out += ch;
+      i++;
+      continue;
+    }
+
+    if (ch === "/" && code[i + 1] === "/") {
+      const end = code.indexOf("\n", i);
+      if (end === -1) {
+        out += code.slice(i);
+        break;
+      }
+      out += code.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    if (ch === "/" && code[i + 1] === "*") {
+      const end = code.indexOf("*/", i + 2);
+      if (end === -1) {
+        out += code.slice(i);
+        break;
+      }
+      out += code.slice(i, end + 2);
+      i = end + 2;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      let j = i + 1;
+      while (j < n) {
+        if (code[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (code[j] === quote) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += code.slice(i, j);
+      i = j;
+      canStartRegex = false;
+      continue;
+    }
+
+    if (ch === "`") {
+      let j = i + 1;
+      while (j < n) {
+        if (code[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (code[j] === "`") {
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += code.slice(i, j);
+      i = j;
+      canStartRegex = false;
+      continue;
+    }
+
+    if (ch === "/" && canStartRegex) {
+      let j = i + 1;
+      let inClass = false;
+      while (j < n) {
+        const c = code[j];
+        if (c === "\\") {
+          j += 2;
+          continue;
+        }
+        if (c === "[") {
+          inClass = true;
+          j++;
+          continue;
+        }
+        if (c === "]") {
+          inClass = false;
+          j++;
+          continue;
+        }
+        if (c === "/" && !inClass) {
+          j++;
+          break;
+        }
+        if (c === "\n" || c === "\r") break;
+        j++;
+      }
+      while (j < n && /[a-z]/i.test(code[j])) j++;
+      out += code.slice(i, j);
+      i = j;
+      canStartRegex = false;
+      continue;
+    }
+
+    if (isIdentStart(ch)) {
+      let j = i + 1;
+      while (j < n && isIdentChar(code[j])) j++;
+      const ident = code.slice(i, j);
+      const prevNonWs = out.replace(/[ \t\r\n]+$/, "");
+      const prevChar = prevNonWs ? prevNonWs[prevNonWs.length - 1] : "";
+
+      if (
+        prevChar !== "." &&
+        (ident === "window" || (ident === "location" && !hasLocalLocationShadow))
+      ) {
+        const rest = code.slice(j);
+        let matchLen = 0;
+        let kind: "" | "href" | "call" = "";
+        if (ident === "window") {
+          const mHref = rest.match(/^\s*\.\s*location\s*\.\s*href\b/);
+          const mCall = rest.match(/^\s*\.\s*location\s*\.\s*(assign|replace)\s*\(/);
+          if (mHref) {
+            const after = rest.slice(mHref[0].length);
+            if (/^\s*=(?![=>])/.test(after)) {
+              matchLen = mHref[0].length;
+              kind = "href";
+            }
+          } else if (mCall) {
+            matchLen = mCall[0].length;
+            kind = "call";
+          }
+        } else {
+          const mHref = rest.match(/^\s*\.\s*href\b/);
+          const mCall = rest.match(/^\s*\.\s*(assign|replace)\s*\(/);
+          if (mHref) {
+            const after = rest.slice(mHref[0].length);
+            if (/^\s*=(?![=>])/.test(after)) {
+              matchLen = mHref[0].length;
+              kind = "href";
+            }
+          } else if (mCall) {
+            matchLen = mCall[0].length;
+            kind = "call";
+          }
+        }
+
+        if (kind === "href") {
+          out += "window.__vesperHref";
+          i = j + matchLen;
+          canStartRegex = false;
+          continue;
+        }
+        if (kind === "call") {
+          out += "window.__vesperGo(";
+          i = j + matchLen;
+          canStartRegex = true;
+          continue;
+        }
+      }
+
+      out += ident;
+      i = j;
+      canStartRegex = regexPrevKeywords.has(ident);
+      continue;
+    }
+
+    if (/[0-9]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[0-9a-zA-Z._]/.test(code[j])) j++;
+      out += code.slice(i, j);
+      i = j;
+      canStartRegex = false;
+      continue;
+    }
+
+    out += ch;
+    i++;
+    canStartRegex = "([=,!&|?:;{}".includes(ch);
+  }
+  return out;
+}
+
 function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
   const navShim = `
 <script>
 (function () {
   var BASE_URL = ${JSON.stringify(base.href).replace(/</g, "\\u003c")};
   var PROXY_ORIGIN = ${JSON.stringify(proxyOrigin).replace(/</g, "\\u003c")};
+  var DOWNLOAD_EXT_RE = /\\.(zip|7z|rar|tar|gz|tgz|bz2|xz|exe|msi|dmg|pkg|deb|rpm|appimage|apk|ipa|iso|bin|rom|nes|snes|gba|nds|pdf|docx?|xlsx?|pptx?|csv|mp3|wav|ogg|flac|mp4|webm|mov)(\\?|$|#)/i;
+  var DOWNLOAD_PATH_RE = /\\/(download|downloads)(\\/|$|\\?)/i;
+  var rawFetch = window.fetch ? window.fetch.bind(window) : null;
   function getOriginPrefix() {
     if (PROXY_ORIGIN) return PROXY_ORIGIN;
     try {
@@ -1277,7 +1745,7 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
   }
   function stripOwnOrigin(u) {
     if (!u || typeof u !== "string") return u;
-    if (u.indexOf("/api/proxy?url=") !== -1) return u;
+    if (u.indexOf("/api/proxy?") !== -1) return u;
     var prefix = getOriginPrefix();
     if (prefix && u.indexOf(prefix + "/") === 0) {
       return u.slice(prefix.length);
@@ -1295,22 +1763,116 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
   function toAbs(u) {
     try { return new URL(stripOwnOrigin(u), BASE_URL).href; } catch (e) { return u; }
   }
-  function toProxied(u) {
+  function unwrapProxyUrl(u) {
+    if (!u || typeof u !== "string") return u;
+    if (u.indexOf("/api/proxy?") !== -1) {
+      try {
+        var p = new URL(u, getOriginPrefix() || BASE_URL);
+        var inner = p.searchParams.get("url");
+        if (inner) return inner;
+      } catch (e) {}
+    }
+    return toAbs(u);
+  }
+  function looksDownloadable(absUrl) {
+    if (!absUrl || typeof absUrl !== "string") return false;
+    if (/^(blob:|data:)/i.test(absUrl)) return true;
+    try {
+      var u = new URL(absUrl);
+      if (DOWNLOAD_EXT_RE.test(u.pathname) || DOWNLOAD_PATH_RE.test(u.pathname)) return true;
+      if (u.searchParams.get("dl") === "1" || u.searchParams.has("download")) return true;
+    } catch (e) {
+      if (DOWNLOAD_EXT_RE.test(absUrl) || DOWNLOAD_PATH_RE.test(absUrl)) return true;
+    }
+    return false;
+  }
+  function toProxied(u, isDownload, includeRef) {
     if (!u || typeof u !== "string") return u;
     var trimmed = u.trim();
     if (!trimmed || /^(#|javascript:|data:|blob:|mailto:|tel:|about:blank)/i.test(trimmed)) return u;
-    if (trimmed.indexOf("/api/proxy?url=") !== -1) {
+    if (trimmed.indexOf("/api/proxy?") !== -1) {
       if (trimmed.startsWith("/")) return getOriginPrefix() + trimmed;
       return trimmed;
     }
     try {
       var parsed = new URL(stripOwnOrigin(trimmed), BASE_URL);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return u;
-      return getOriginPrefix() + "/api/proxy?url=" + encodeURIComponent(parsed.href);
+      var out = getOriginPrefix() + "/api/proxy?url=" + encodeURIComponent(parsed.href);
+      if (isDownload) out += "&dl=1";
+      if (includeRef) {
+        try {
+          if (new URL(BASE_URL).origin === parsed.origin) {
+            out += "&ref=" + encodeURIComponent(BASE_URL);
+          }
+        } catch (err) {}
+      }
+      return out;
     } catch (e) {
       return u;
     }
   }
+  function triggerDownload(rawUrl, filename) {
+    var absUrl = unwrapProxyUrl(rawUrl);
+    if (!absUrl) return;
+    if (/^blob:/i.test(absUrl)) {
+      try {
+        if (rawFetch) {
+          rawFetch(absUrl).then(function (r) { return r.blob(); }).then(function (blob) {
+            if (blob.size > 16 * 1024 * 1024) return;
+            var reader = new FileReader();
+            reader.onload = function () {
+              try {
+                window.parent.postMessage({ type: "vesper-proxy-download", dataUrl: String(reader.result || ""), filename: filename || "" }, "*");
+              } catch (e) {}
+            };
+            reader.readAsDataURL(blob);
+          }).catch(function () {});
+          return;
+        }
+      } catch (e) {}
+    }
+    if (/^data:/i.test(absUrl)) {
+      try {
+        window.parent.postMessage({ type: "vesper-proxy-download", dataUrl: absUrl, filename: filename || "" }, "*");
+      } catch (e) {}
+      return;
+    }
+    if (/^https?:/i.test(absUrl)) {
+      try {
+        window.parent.postMessage({ type: "vesper-proxy-download", url: absUrl, ref: BASE_URL, filename: filename || "" }, "*");
+        return;
+      } catch (e) {}
+      location.href = toProxied(absUrl, true, true);
+    }
+  }
+  window.__vesperGo = function (u) {
+    if (typeof u !== "string") return;
+    var trimmed = u.trim();
+    if (!trimmed || /^javascript:/i.test(trimmed)) return;
+    if (trimmed.charAt(0) === "#") {
+      try { location.hash = trimmed; } catch (e) {}
+      return;
+    }
+    var absUrl = unwrapProxyUrl(trimmed);
+    if (looksDownloadable(absUrl)) {
+      triggerDownload(absUrl, "");
+      return;
+    }
+    if (/^https?:/i.test(absUrl)) {
+      try {
+        window.parent.postMessage({ type: "vesper-proxy-nav", url: absUrl, title: "", navigate: true }, "*");
+        return;
+      } catch (e) {}
+      location.href = toProxied(absUrl);
+    }
+  };
+  try {
+    Object.defineProperty(window, "__vesperHref", {
+      configurable: true,
+      get: function () { return BASE_URL; },
+      set: function (val) { window.__vesperGo(String(val == null ? "" : val)); return val; }
+    });
+  } catch (e) {}
   function rewriteSrcset(val) {
     if (!val || typeof val !== "string") return val;
     return val.split(",").map(function (part) {
@@ -1444,9 +2006,12 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
     if (tAttr === "_blank" || tAttr === "_top" || tAttr === "_parent") {
       el.removeAttribute("target");
     }
-    var absUrl = rawHref.indexOf("/api/proxy?url=") !== -1
-      ? decodeURIComponent(rawHref.split("/api/proxy?url=")[1])
-      : toAbs(rawHref);
+    var absUrl = unwrapProxyUrl(rawHref);
+    if (el.hasAttribute("download") || looksDownloadable(absUrl)) {
+      ev.preventDefault();
+      triggerDownload(absUrl, el.getAttribute("download") || "");
+      return;
+    }
     if (/^https?:/i.test(absUrl)) {
       ev.preventDefault();
       try {
@@ -1456,13 +2021,33 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
       }
     }
   }, true);
+  try {
+    if (window.HTMLAnchorElement && HTMLAnchorElement.prototype && HTMLAnchorElement.prototype.click) {
+      var origAnchorClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        var raw = this.getAttribute ? this.getAttribute("href") : "";
+        if (raw && !raw.startsWith("#") && !/^javascript:/i.test(raw)) {
+          var abs = unwrapProxyUrl(raw);
+          if ((this.hasAttribute && this.hasAttribute("download")) || looksDownloadable(abs)) {
+            triggerDownload(abs, (this.getAttribute && this.getAttribute("download")) || "");
+            return;
+          }
+          if (/^https?:/i.test(abs)) {
+            try {
+              window.parent.postMessage({ type: "vesper-proxy-nav", url: abs, title: "", navigate: true }, "*");
+              return;
+            } catch (e) {}
+          }
+        }
+        return origAnchorClick.apply(this, arguments);
+      };
+    }
+  } catch (e) {}
   document.addEventListener("submit", function (ev) {
     var form = ev.target;
     if (!form || form.tagName !== "FORM") return;
     var rawAction = form.getAttribute("action") || BASE_URL;
-    var actionAbs = rawAction.indexOf("/api/proxy?url=") !== -1
-      ? decodeURIComponent(rawAction.split("/api/proxy?url=")[1])
-      : toAbs(rawAction);
+    var actionAbs = unwrapProxyUrl(rawAction);
     var method = (form.getAttribute("method") || "GET").toUpperCase();
     if (method === "GET") {
       ev.preventDefault();
@@ -1475,27 +2060,26 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
         window.parent.postMessage({ type: "vesper-proxy-nav", url: target.href, title: "", navigate: true }, "*");
       } catch (e) {}
     } else {
-      form.setAttribute("action", toProxied(actionAbs));
+      form.setAttribute("action", toProxied(actionAbs, false, true));
     }
   }, true);
-  if (window.fetch) {
-    var origFetch = window.fetch.bind(window);
+  if (rawFetch) {
     window.fetch = function (input, init) {
       if (typeof input === "string") {
-        input = toProxied(input);
+        input = toProxied(input, false, true);
       } else if (typeof URL !== "undefined" && input instanceof URL) {
-        input = toProxied(input.href);
+        input = toProxied(input.href, false, true);
       } else if (input && typeof Request !== "undefined" && input instanceof Request) {
-        input = new Request(toProxied(input.url), input);
+        input = new Request(toProxied(input.url, false, true), input);
       }
-      return origFetch(input, init);
+      return rawFetch(input, init);
     };
   }
   if (window.XMLHttpRequest) {
     var origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function (method, url) {
       var args = Array.prototype.slice.call(arguments);
-      if (typeof url === "string") args[1] = toProxied(url);
+      if (typeof url === "string") args[1] = toProxied(url, false, true);
       return origOpen.apply(this, args);
     };
   }
@@ -1511,7 +2095,11 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
   }
   window.open = function (u) {
     if (typeof u === "string") {
-      var abs = toAbs(u);
+      var abs = unwrapProxyUrl(u);
+      if (looksDownloadable(abs)) {
+        triggerDownload(abs, "");
+        return null;
+      }
       try {
         window.parent.postMessage({ type: "vesper-proxy-nav", url: abs, title: "", navigate: true }, "*");
       } catch (e) {
@@ -1533,7 +2121,30 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
     }
   }
 
-  let out = html
+  const preservedScripts: string[] = [];
+  const tokenized = html.replace(
+    /<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
+    (_m, attrs, body) => {
+      const idx = preservedScripts.length;
+      const rewrittenAttrs = String(attrs || "").replace(
+        /\b(src)=["']([^"']+)["']/gi,
+        (_a, attr, val) => `${attr}="${toProxyEndpoint(val, effectiveBase, proxyOrigin)}"`,
+      );
+      const hasSrc = /\bsrc\s*=/i.test(String(attrs || ""));
+      const typeMatch = String(attrs || "").match(/\btype\s*=\s*["']([^"']+)["']/i);
+      const isJsScript =
+        !hasSrc &&
+        (!typeMatch ||
+          /^(text\/javascript|application\/javascript|module)$/i.test(typeMatch[1].trim()));
+      const nextBody = isJsScript
+        ? rewriteLocationAssignments(String(body || ""))
+        : String(body || "");
+      preservedScripts.push(`<script${rewrittenAttrs}>${nextBody}</script>`);
+      return `__VESPER_SCRIPT_SLOT_${idx}__`;
+    },
+  );
+
+  let out = tokenized
     .replace(/<base\b[^>]*>/gi, "")
     .replace(/<meta\b[^>]*http-equiv=["']content-security-policy["'][^>]*>/gi, "")
     .replace(/\s+(integrity|crossorigin)=["'][^"']*["']/gi, "")
@@ -1565,6 +2176,11 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
         .join(", ");
       return `srcset="${rewritten}"`;
     });
+
+  out = out.replace(/__VESPER_SCRIPT_SLOT_(\d+)__/g, (_m, n) => {
+    const idx = Number(n);
+    return preservedScripts[idx] ?? "";
+  });
 
   if (/<head[^>]*>/i.test(out)) {
     out = out.replace(/<head[^>]*>/i, (m) => `${m}${navShim}`);
@@ -1788,6 +2404,24 @@ export function createApp() {
     res.json({ ok: true, runtime: IS_VERCEL ? "vercel" : "node" });
   });
 
+  app.get("/api/game-cover/:slug.svg", (req: Request, res: Response) => {
+    const rawSlug = String(req.params.slug || "game").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80) || "game";
+    const title = typeof req.query.t === "string" && req.query.t.trim()
+      ? req.query.t.trim().slice(0, 80)
+      : rawSlug.replace(/-/g, " ");
+    const category = typeof req.query.c === "string" && req.query.c.trim()
+      ? req.query.c.trim().slice(0, 40)
+      : "Arcade Classic";
+    const badge = typeof req.query.b === "string" && req.query.b.trim()
+      ? req.query.b.trim().slice(0, 12)
+      : "ARCADE";
+
+    const svg = renderGameCoverSvg({ slug: rawSlug, title, category, badge });
+    res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    return res.status(200).send(svg);
+  });
+
   app.get("/api/proxy/info", (_req: Request, res: Response) => {
     res.json({
       epoxyTls: true,
@@ -1838,6 +2472,25 @@ export function createApp() {
       try {
         const unwrappedTarget = unwrapSearchRedirectHref(rawTarget);
         let currentUrl = await validateProxyUrl(unwrappedTarget);
+        const isExplicitDownload = String(req.query.dl || "") === "1";
+        let validatedReferer = `${currentUrl.origin}/`;
+        const rawRef = String(req.query.ref || "").trim();
+        if (rawRef) {
+          try {
+            const parsedRef = new URL(rawRef);
+            if (
+              (parsedRef.protocol === "http:" || parsedRef.protocol === "https:") &&
+              !parsedRef.username &&
+              !parsedRef.password &&
+              parsedRef.origin === currentUrl.origin
+            ) {
+              validatedReferer = parsedRef.href;
+            }
+          } catch {
+            // Keep default same-origin referer
+          }
+        }
+
         let upstream: globalThis.Response | null = null;
         let hops = 0;
 
@@ -1850,6 +2503,7 @@ export function createApp() {
                 "text/html,application/xhtml+xml,application/xml;q=0.9,image/*,*/*;q=0.8",
             ),
             "accept-language": "en-US,en;q=0.9",
+            "referer": hops === 0 ? validatedReferer : `${currentUrl.origin}/`,
           };
           if (hops === 0) {
             if (req.headers["content-type"]) {
@@ -1871,7 +2525,6 @@ export function createApp() {
             }
             if (method === "POST" || method === "PUT" || method === "PATCH") {
               headers.origin = currentUrl.origin;
-              headers.referer = `${currentUrl.origin}/`;
             }
           }
 
@@ -1941,7 +2594,34 @@ export function createApp() {
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("X-Vesper-Proxied-Url", currentUrl.href);
 
-        if (lowerCt.includes("text/html") || lowerCt.includes("application/xhtml")) {
+        const upstreamDisposition = upstream.headers.get("content-disposition") || "";
+        const upstreamRanges = upstream.headers.get("accept-ranges") || "";
+        const isAttachmentUpstream = /\battachment\b/i.test(upstreamDisposition);
+
+        const applyDownloadHeaders = (targetRes: Response) => {
+          if (upstreamRanges) {
+            targetRes.setHeader("Accept-Ranges", upstreamRanges);
+          }
+          if (upstreamDisposition) {
+            const safeDisp = upstreamDisposition.replace(/[\r\n]/g, "");
+            if (isExplicitDownload && /^inline\b/i.test(safeDisp)) {
+              targetRes.setHeader("Content-Disposition", safeDisp.replace(/^inline\b/i, "attachment"));
+            } else {
+              targetRes.setHeader("Content-Disposition", safeDisp);
+            }
+          } else if (isExplicitDownload) {
+            const rawBase = path.posix.basename(currentUrl.pathname || "") || "download";
+            const safeFile =
+              rawBase.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "") || "download";
+            targetRes.setHeader("Content-Disposition", `attachment; filename="${safeFile}"`);
+          }
+        };
+
+        if (
+          !isExplicitDownload &&
+          !isAttachmentUpstream &&
+          (lowerCt.includes("text/html") || lowerCt.includes("application/xhtml"))
+        ) {
           let text = await upstream.text();
           let statusCode = upstream.status;
 
@@ -2016,7 +2696,7 @@ export function createApp() {
           );
         }
 
-        if (lowerCt.includes("text/css")) {
+        if (!isExplicitDownload && !isAttachmentUpstream && lowerCt.includes("text/css")) {
           const css = await upstream.text();
           return await sendTextWithCompression(
             upstream.status,
@@ -2026,12 +2706,14 @@ export function createApp() {
         }
 
         const isCompressibleText =
-          lowerCt.includes("javascript") ||
-          lowerCt.includes("ecmascript") ||
-          lowerCt.includes("json") ||
-          lowerCt.includes("svg") ||
-          lowerCt.includes("xml") ||
-          lowerCt.startsWith("text/");
+          !isExplicitDownload &&
+          !isAttachmentUpstream &&
+          (lowerCt.includes("javascript") ||
+            lowerCt.includes("ecmascript") ||
+            lowerCt.includes("json") ||
+            lowerCt.includes("svg") ||
+            lowerCt.includes("xml") ||
+            lowerCt.startsWith("text/"));
 
         if (isCompressibleText && method !== "HEAD") {
           const buf = Buffer.from(await upstream.arrayBuffer());
@@ -2058,8 +2740,9 @@ export function createApp() {
           return res.send(buf);
         }
 
-        const maxBytes = IS_VERCEL ? 4_000_000 : 16_000_000;
-        const contentLength = Number(upstream.headers.get("content-length") || 0);
+        const maxBytes = IS_VERCEL ? 4_400_000 : 32_000_000;
+        const upstreamLength = upstream.headers.get("content-length") || "";
+        const contentLength = Number(upstreamLength || 0);
         if (contentLength > maxBytes) {
           await upstream.body?.cancel().catch(() => {});
           if (IS_VERCEL && (method === "GET" || method === "HEAD")) {
@@ -2070,6 +2753,10 @@ export function createApp() {
 
         res.status(upstream.status);
         res.setHeader("Content-Type", contentType);
+        if (upstreamLength && Number.isFinite(contentLength) && contentLength > 0) {
+          res.setHeader("Content-Length", String(contentLength));
+        }
+        applyDownloadHeaders(res);
         if (method === "HEAD" || !upstream.body) {
           return res.end();
         }
@@ -3563,7 +4250,6 @@ export function createApp() {
       rawSrc.startsWith("/_flash/") ||
       rawSrc.startsWith("/_ellieeet/") ||
       rawSrc.startsWith("/_chilibowl/") ||
-      rawSrc.startsWith("/_selenite/") ||
       rawSrc.startsWith("/misc/");
     if (!allowedPrefix || rawSrc.includes("..") || /["'<>\\]/.test(rawSrc)) {
       return res.status(400).send("Invalid Flash game source.");
@@ -3652,28 +4338,7 @@ export function createApp() {
     return false;
   }
 
-  // 3b. selenite-cc/selenite-old Game Proxy
-  app.use("/_selenite", async (req: Request, res: Response, next: NextFunction) => {
-    if (req.method !== "GET" && req.method !== "HEAD") return next();
-    let rel = req.path.replace(/^\/+/, "");
-    if (!rel || rel.includes("..")) return next();
-    if (rel === "js/all.js" || rel === "js/main.js" || rel === "js/cookie.js" || rel === "js/themes.js") {
-      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-      return res.send(CLEAN_SDK_SHIM);
-    }
-    if (rel.endsWith("/")) rel += "index.html";
-    if (!path.extname(rel)) rel += "/index.html";
-
-    const ok = await serveRepoProxyAsset("selenite-cc/selenite-old", "main", rel, req, res, (html) =>
-      html
-        .replace(/<script\b[^>]*src=["'][^"']*widgetbot[^"']*["'][^>]*>[\s\S]*?<\/script>/gi, "")
-        .replace(/src=["']\/js\/(all|main|cookie|themes)\.js["']/gi, 'src="/assets/js/sdk-shim.js"')
-        .replace(/https:\/\/unpkg\.com\/@ruffle-rs\/ruffle/gi, "https://cdn.jsdelivr.net/npm/@ruffle-rs/ruffle"),
-    );
-    if (!ok && !res.headersSent) next();
-  });
-
-  // 3c. CBGamesdev/chilibowlflash Game Proxy
+  // 3b. CBGamesdev/chilibowlflash Game Proxy
   app.use("/_chilibowl", async (req: Request, res: Response, next: NextFunction) => {
     if (req.method !== "GET" && req.method !== "HEAD") return next();
     let rel = req.path.replace(/^\/+/, "");

@@ -10,7 +10,8 @@ const rules = fs.readFileSync(rulesPath, 'utf8');
 
 const requiredAssertions: { name: string; check: RegExp }[] = [
   { name: 'Global default-deny safety net', check: /match \/\{document=\*\*\}[\s\S]*allow read, write: if false;/ },
-  { name: 'Verified email requirement on writes/reads', check: /request\.auth\.token\.email_verified == true/ },
+  { name: 'Admin check requires verified email', check: /request\.auth\.token\.email\s*==\s*'pichzachary@gmail\.com'\s*&&\s*request\.auth\.token\.email_verified\s*==\s*true/ },
+  { name: 'Authenticated user guard on reads/writes', check: /function isSignedIn\(\)[\s\S]*request\.auth != null/ },
   { name: 'ID poisoning guard', check: /function isValidId\(id\)[\s\S]*id\.size\(\) <= 128/ },
   { name: 'PII isolation for private account collection', check: /match \/users\/\{userId\}\/private\/\{docId\}[\s\S]*isOwner\(userId\)/ },
   { name: 'Profile schema keys & zero-PII enforcement', check: /data\.keys\(\)\.hasOnly\(\['uid', 'username', 'displayName', 'avatarColor', 'bio', 'createdAt', 'updatedAt'\]\)/ },

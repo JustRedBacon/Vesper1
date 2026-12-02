@@ -12,6 +12,44 @@ export interface ProxyLoadResult {
   title?: string;
   srcDoc?: string;
   iframeSrc?: string;
+  downloadUrl?: string;
+  downloadFilename?: string;
+}
+
+const DOWNLOAD_EXT_PATTERN =
+  /\.(zip|7z|rar|tar|gz|tgz|bz2|xz|exe|msi|dmg|pkg|deb|rpm|appimage|apk|ipa|iso|bin|rom|nes|snes|gba|nds|pdf|docx?|xlsx?|pptx?|csv|mp3|wav|ogg|flac|mp4|webm|mov)(\?|$|#)/i;
+const DOWNLOAD_PATH_PATTERN = /\/(download|downloads)(\/|$|\?)/i;
+
+export function isDownloadableProxyUrl(rawUrl: string): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      DOWNLOAD_EXT_PATTERN.test(parsed.pathname) ||
+      DOWNLOAD_PATH_PATTERN.test(parsed.pathname)
+    ) {
+      return true;
+    }
+    return parsed.searchParams.get('dl') === '1' || parsed.searchParams.has('download');
+  } catch {
+    return DOWNLOAD_EXT_PATTERN.test(rawUrl) || DOWNLOAD_PATH_PATTERN.test(rawUrl);
+  }
+}
+
+function parseContentDispositionFilename(disposition: string): string {
+  if (!disposition) return '';
+  const utf8Match = disposition.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].replace(/["']/g, '').trim());
+    } catch {
+      return utf8Match[1].replace(/["']/g, '').trim();
+    }
+  }
+  const quotedMatch = disposition.match(/filename\s*=\s*"([^"\r\n]+)"/i);
+  if (quotedMatch?.[1]) return quotedMatch[1].trim();
+  const bareMatch = disposition.match(/filename\s*=\s*([^;\r\n]+)/i);
+  return bareMatch?.[1]?.replace(/["']/g, '').trim() || '';
 }
 
 export interface ProxyRequestOptions {
@@ -208,6 +246,217 @@ function extractMetaRefreshTarget(html: string, base: URL): URL | null {
   return null;
 }
 
+function rewriteEpoxyLocationAssignments(code: string): string {
+  if (!code || !code.includes('location')) return code;
+  const hasLocalLocationShadow =
+    /\b(?:var|let|const)\s+location\b|\bfunction\s*[a-zA-Z0-9_$]*\s*\([^)]*\blocation\b/.test(
+      code,
+    );
+  let out = '';
+  let i = 0;
+  const n = code.length;
+  let canStartRegex = true;
+
+  const isIdentStart = (ch: string) => /[a-zA-Z_$]/.test(ch);
+  const isIdentChar = (ch: string) => /[a-zA-Z0-9_$]/.test(ch);
+  const regexPrevKeywords = new Set([
+    'return',
+    'case',
+    'throw',
+    'else',
+    'do',
+    'typeof',
+    'void',
+    'delete',
+    'in',
+    'of',
+    'instanceof',
+    'new',
+    'yield',
+    'await',
+  ]);
+
+  while (i < n) {
+    const ch = code[i];
+
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      out += ch;
+      i++;
+      continue;
+    }
+
+    if (ch === '/' && code[i + 1] === '/') {
+      const end = code.indexOf('\n', i);
+      if (end === -1) {
+        out += code.slice(i);
+        break;
+      }
+      out += code.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    if (ch === '/' && code[i + 1] === '*') {
+      const end = code.indexOf('*/', i + 2);
+      if (end === -1) {
+        out += code.slice(i);
+        break;
+      }
+      out += code.slice(i, end + 2);
+      i = end + 2;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      let j = i + 1;
+      while (j < n) {
+        if (code[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (code[j] === quote) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += code.slice(i, j);
+      i = j;
+      canStartRegex = false;
+      continue;
+    }
+
+    if (ch === '`') {
+      let j = i + 1;
+      while (j < n) {
+        if (code[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (code[j] === '`') {
+          j++;
+          break;
+        }
+        j++;
+      }
+      out += code.slice(i, j);
+      i = j;
+      canStartRegex = false;
+      continue;
+    }
+
+    if (ch === '/' && canStartRegex) {
+      let j = i + 1;
+      let inClass = false;
+      while (j < n) {
+        const c = code[j];
+        if (c === '\\') {
+          j += 2;
+          continue;
+        }
+        if (c === '[') {
+          inClass = true;
+          j++;
+          continue;
+        }
+        if (c === ']') {
+          inClass = false;
+          j++;
+          continue;
+        }
+        if (c === '/' && !inClass) {
+          j++;
+          break;
+        }
+        if (c === '\n' || c === '\r') break;
+        j++;
+      }
+      while (j < n && /[a-z]/i.test(code[j])) j++;
+      out += code.slice(i, j);
+      i = j;
+      canStartRegex = false;
+      continue;
+    }
+
+    if (isIdentStart(ch)) {
+      let j = i + 1;
+      while (j < n && isIdentChar(code[j])) j++;
+      const ident = code.slice(i, j);
+      const prevNonWs = out.replace(/[ \t\r\n]+$/, '');
+      const prevChar = prevNonWs ? prevNonWs[prevNonWs.length - 1] : '';
+
+      if (
+        prevChar !== '.' &&
+        (ident === 'window' || (ident === 'location' && !hasLocalLocationShadow))
+      ) {
+        const rest = code.slice(j);
+        let matchLen = 0;
+        let kind: '' | 'href' | 'call' = '';
+        if (ident === 'window') {
+          const mHref = rest.match(/^\s*\.\s*location\s*\.\s*href\b/);
+          const mCall = rest.match(/^\s*\.\s*location\s*\.\s*(assign|replace)\s*\(/);
+          if (mHref) {
+            const after = rest.slice(mHref[0].length);
+            if (/^\s*=(?![=>])/.test(after)) {
+              matchLen = mHref[0].length;
+              kind = 'href';
+            }
+          } else if (mCall) {
+            matchLen = mCall[0].length;
+            kind = 'call';
+          }
+        } else {
+          const mHref = rest.match(/^\s*\.\s*href\b/);
+          const mCall = rest.match(/^\s*\.\s*(assign|replace)\s*\(/);
+          if (mHref) {
+            const after = rest.slice(mHref[0].length);
+            if (/^\s*=(?![=>])/.test(after)) {
+              matchLen = mHref[0].length;
+              kind = 'href';
+            }
+          } else if (mCall) {
+            matchLen = mCall[0].length;
+            kind = 'call';
+          }
+        }
+
+        if (kind === 'href') {
+          out += 'window.__vesperHref';
+          i = j + matchLen;
+          canStartRegex = false;
+          continue;
+        }
+        if (kind === 'call') {
+          out += 'window.__vesperGo(';
+          i = j + matchLen;
+          canStartRegex = true;
+          continue;
+        }
+      }
+
+      out += ident;
+      i = j;
+      canStartRegex = regexPrevKeywords.has(ident);
+      continue;
+    }
+
+    if (/[0-9]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[0-9a-zA-Z._]/.test(code[j])) j++;
+      out += code.slice(i, j);
+      i = j;
+      canStartRegex = false;
+      continue;
+    }
+
+    out += ch;
+    i++;
+    canStartRegex = '([=,!&|?:;{}'.includes(ch);
+  }
+  return out;
+}
+
 function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: string } {
   let effectiveBase = base;
   const baseMatch = html.match(/<base\b[^>]*href=["']([^"']+)["'][^>]*>/i);
@@ -227,9 +476,12 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
 (function () {
   var BASE_URL = ${JSON.stringify(effectiveBase.href).replace(/</g, '\\u003c')};
   var ORIGIN = ${JSON.stringify(window.location.origin).replace(/</g, '\\u003c')};
+  var DOWNLOAD_EXT_RE = /\\.(zip|7z|rar|tar|gz|tgz|bz2|xz|exe|msi|dmg|pkg|deb|rpm|appimage|apk|ipa|iso|bin|rom|nes|snes|gba|nds|pdf|docx?|xlsx?|pptx?|csv|mp3|wav|ogg|flac|mp4|webm|mov)(\\?|$|#)/i;
+  var DOWNLOAD_PATH_RE = /\\/(download|downloads)(\\/|$|\\?)/i;
+  var rawFetch = window.fetch ? window.fetch.bind(window) : null;
   function stripOwnOrigin(u) {
     if (!u || typeof u !== "string") return u;
-    if (u.indexOf("/api/proxy?url=") !== -1) return u;
+    if (u.indexOf("/api/proxy?") !== -1) return u;
     if (ORIGIN && u.indexOf(ORIGIN + "/") === 0) {
       return u.slice(ORIGIN.length);
     }
@@ -241,22 +493,110 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
   function toAbs(u) {
     try { return new URL(stripOwnOrigin(u), BASE_URL).href; } catch (e) { return u; }
   }
-  function toProxied(u) {
+  function unwrapProxyUrl(u) {
+    if (!u || typeof u !== "string") return u;
+    if (u.indexOf("/api/proxy?") !== -1) {
+      try {
+        var p = new URL(u, ORIGIN || BASE_URL);
+        var inner = p.searchParams.get("url");
+        if (inner) return inner;
+      } catch (e) {}
+    }
+    return toAbs(u);
+  }
+  function looksDownloadable(absUrl) {
+    if (!absUrl || typeof absUrl !== "string") return false;
+    if (/^(blob:|data:)/i.test(absUrl)) return true;
+    try {
+      var u = new URL(absUrl);
+      if (DOWNLOAD_EXT_RE.test(u.pathname) || DOWNLOAD_PATH_RE.test(u.pathname)) return true;
+      if (u.searchParams.get("dl") === "1" || u.searchParams.has("download")) return true;
+    } catch (e) {
+      if (DOWNLOAD_EXT_RE.test(absUrl) || DOWNLOAD_PATH_RE.test(absUrl)) return true;
+    }
+    return false;
+  }
+  function toProxied(u, isDownload, includeRef) {
     if (!u || typeof u !== "string") return u;
     var trimmed = u.trim();
     if (!trimmed || /^(#|javascript:|data:|blob:|mailto:|tel:|about:blank)/i.test(trimmed)) return u;
-    if (trimmed.indexOf("/api/proxy?url=") !== -1) {
+    if (trimmed.indexOf("/api/proxy?") !== -1) {
       if (trimmed.startsWith("/")) return ORIGIN + trimmed;
       return trimmed;
     }
     try {
       var parsed = new URL(stripOwnOrigin(trimmed), BASE_URL);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return u;
-      return ORIGIN + "/api/proxy?url=" + encodeURIComponent(parsed.href);
+      var out = ORIGIN + "/api/proxy?url=" + encodeURIComponent(parsed.href);
+      if (isDownload) out += "&dl=1";
+      if (includeRef) {
+        try {
+          if (new URL(BASE_URL).origin === parsed.origin) {
+            out += "&ref=" + encodeURIComponent(BASE_URL);
+          }
+        } catch (err) {}
+      }
+      return out;
     } catch (e) {
       return u;
     }
   }
+  function triggerDownload(rawUrl, filename) {
+    var absUrl = unwrapProxyUrl(rawUrl);
+    if (!absUrl) return;
+    if (/^blob:/i.test(absUrl)) {
+      try {
+        if (rawFetch) {
+          rawFetch(absUrl).then(function (r) { return r.blob(); }).then(function (blob) {
+            if (blob.size > 16 * 1024 * 1024) return;
+            var reader = new FileReader();
+            reader.onload = function () {
+              try {
+                window.parent.postMessage({ type: "vesper-proxy-download", dataUrl: String(reader.result || ""), filename: filename || "" }, "*");
+              } catch (e) {}
+            };
+            reader.readAsDataURL(blob);
+          }).catch(function () {});
+          return;
+        }
+      } catch (e) {}
+    }
+    if (/^data:/i.test(absUrl)) {
+      try {
+        window.parent.postMessage({ type: "vesper-proxy-download", dataUrl: absUrl, filename: filename || "" }, "*");
+      } catch (e) {}
+      return;
+    }
+    if (/^https?:/i.test(absUrl)) {
+      try {
+        window.parent.postMessage({ type: "vesper-proxy-download", url: absUrl, ref: BASE_URL, filename: filename || "" }, "*");
+      } catch (e) {}
+    }
+  }
+  window.__vesperGo = function (u) {
+    if (typeof u !== "string") return;
+    var trimmed = u.trim();
+    if (!trimmed || /^javascript:/i.test(trimmed)) return;
+    if (trimmed.charAt(0) === "#") {
+      try { location.hash = trimmed; } catch (e) {}
+      return;
+    }
+    var absUrl = unwrapProxyUrl(trimmed);
+    if (looksDownloadable(absUrl)) {
+      triggerDownload(absUrl, "");
+      return;
+    }
+    if (/^https?:/i.test(absUrl)) {
+      window.parent.postMessage({ type: "vesper-proxy-nav", url: absUrl, title: "", navigate: true }, "*");
+    }
+  };
+  try {
+    Object.defineProperty(window, "__vesperHref", {
+      configurable: true,
+      get: function () { return BASE_URL; },
+      set: function (val) { window.__vesperGo(String(val == null ? "" : val)); return val; }
+    });
+  } catch (e) {}
   function rewriteSrcset(val) {
     if (!val || typeof val !== "string") return val;
     return val.split(",").map(function (part) {
@@ -371,21 +711,42 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
     if (!el) return;
     var rawHref = el.getAttribute("href");
     if (!rawHref || rawHref.startsWith("#") || /^javascript:/i.test(rawHref)) return;
-    var absUrl = rawHref.indexOf("/api/proxy?url=") !== -1
-      ? decodeURIComponent(rawHref.split("/api/proxy?url=")[1])
-      : toAbs(rawHref);
+    var absUrl = unwrapProxyUrl(rawHref);
+    if (el.hasAttribute("download") || looksDownloadable(absUrl)) {
+      ev.preventDefault();
+      triggerDownload(absUrl, el.getAttribute("download") || "");
+      return;
+    }
     if (/^https?:/i.test(absUrl)) {
       ev.preventDefault();
       window.parent.postMessage({ type: "vesper-proxy-nav", url: absUrl, title: "", navigate: true }, "*");
     }
   }, true);
+  try {
+    if (window.HTMLAnchorElement && HTMLAnchorElement.prototype && HTMLAnchorElement.prototype.click) {
+      var origAnchorClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        var raw = this.getAttribute ? this.getAttribute("href") : "";
+        if (raw && !raw.startsWith("#") && !/^javascript:/i.test(raw)) {
+          var abs = unwrapProxyUrl(raw);
+          if ((this.hasAttribute && this.hasAttribute("download")) || looksDownloadable(abs)) {
+            triggerDownload(abs, (this.getAttribute && this.getAttribute("download")) || "");
+            return;
+          }
+          if (/^https?:/i.test(abs)) {
+            window.parent.postMessage({ type: "vesper-proxy-nav", url: abs, title: "", navigate: true }, "*");
+            return;
+          }
+        }
+        return origAnchorClick.apply(this, arguments);
+      };
+    }
+  } catch (e) {}
   document.addEventListener("submit", function (ev) {
     var form = ev.target;
     if (!form || form.tagName !== "FORM") return;
     var rawAction = form.getAttribute("action") || BASE_URL;
-    var actionAbs = rawAction.indexOf("/api/proxy?url=") !== -1
-      ? decodeURIComponent(rawAction.split("/api/proxy?url=")[1])
-      : toAbs(rawAction);
+    var actionAbs = unwrapProxyUrl(rawAction);
     var method = (form.getAttribute("method") || "GET").toUpperCase();
     ev.preventDefault();
     try {
@@ -418,22 +779,21 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
       }
     } catch (e) {}
   }, true);
-  if (window.fetch) {
-    var origFetch = window.fetch.bind(window);
+  if (rawFetch) {
     window.fetch = function (input, init) {
-      if (typeof input === "string") input = toProxied(input);
-      else if (typeof URL !== "undefined" && input instanceof URL) input = toProxied(input.href);
+      if (typeof input === "string") input = toProxied(input, false, true);
+      else if (typeof URL !== "undefined" && input instanceof URL) input = toProxied(input.href, false, true);
       else if (input && typeof Request !== "undefined" && input instanceof Request) {
-        input = new Request(toProxied(input.url), input);
+        input = new Request(toProxied(input.url, false, true), input);
       }
-      return origFetch(input, init);
+      return rawFetch(input, init);
     };
   }
   if (window.XMLHttpRequest) {
     var origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function (method, url) {
       var args = Array.prototype.slice.call(arguments);
-      if (typeof url === "string") args[1] = toProxied(url);
+      if (typeof url === "string") args[1] = toProxied(url, false, true);
       return origOpen.apply(this, args);
     };
   }
@@ -449,14 +809,42 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
   }
   window.open = function (u) {
     if (typeof u === "string") {
-      window.parent.postMessage({ type: "vesper-proxy-nav", url: toAbs(u), title: "", navigate: true }, "*");
+      var abs = unwrapProxyUrl(u);
+      if (looksDownloadable(abs)) {
+        triggerDownload(abs, "");
+        return null;
+      }
+      window.parent.postMessage({ type: "vesper-proxy-nav", url: abs, title: "", navigate: true }, "*");
     }
     return null;
   };
 })();
 </script>`;
 
-  let out = html
+  const preservedScripts: string[] = [];
+  const tokenized = html.replace(
+    /<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
+    (_m, attrs, body) => {
+      const idx = preservedScripts.length;
+      const rewrittenAttrs = String(attrs || '').replace(
+        /\b(src)=["']([^"']+)["']/gi,
+        (_a, attr, val) => `${attr}="${toSubresourceProxy(val, effectiveBase)}"`,
+      );
+      const hasSrc = /\bsrc\s*=/i.test(String(attrs || ''));
+      const typeMatch = String(attrs || '').match(/\btype\s*=\s*["']([^"']+)["']/i);
+      const isJsScript =
+        !hasSrc &&
+        (!typeMatch ||
+          /^(text\/javascript|application\/javascript|module)$/i.test(typeMatch[1].trim()));
+      const nextBody = isJsScript
+        ? rewriteEpoxyLocationAssignments(String(body || ''))
+        : String(body || '');
+      preservedScripts.push(`<script${rewrittenAttrs}>${nextBody}</script>`);
+      return `__VESPER_EPOXY_SCRIPT_${idx}__`;
+    },
+  );
+
+  let out = tokenized
     .replace(/<base\b[^>]*>/gi, '')
     .replace(/<meta\b[^>]*http-equiv=["']content-security-policy["'][^>]*>/gi, '')
     .replace(/\s+(integrity|crossorigin)=["'][^"']*["']/gi, '')
@@ -488,6 +876,11 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
         .join(', ');
       return `srcset="${rewritten}"`;
     });
+
+  out = out.replace(/__VESPER_EPOXY_SCRIPT_(\d+)__/g, (_m, n) => {
+    const idx = Number(n);
+    return preservedScripts[idx] ?? '';
+  });
 
   if (/<head[^>]*>/i.test(out)) {
     out = out.replace(/<head[^>]*>/i, (m) => `${m}${navShim}`);
@@ -548,6 +941,7 @@ export async function loadUrlViaProxy(
     const baseHeaders: [string, string][] = [
       ['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'],
       ['accept-language', 'en-US,en;q=0.9'],
+      ['referer', `${currentUrl.origin}/`],
     ];
     if (method === 'POST') {
       baseHeaders.push([
@@ -581,6 +975,7 @@ export async function loadUrlViaProxy(
           [
             ['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'],
             ['accept-language', 'en-US,en;q=0.9'],
+            ['referer', `${currentUrl.origin}/`],
           ],
           undefined,
         ),
@@ -590,7 +985,25 @@ export async function loadUrlViaProxy(
       hops++;
     }
 
+    const contentDisposition = getHeaderValue(response.headers, 'content-disposition');
     const contentType = getHeaderValue(response.headers, 'content-type').toLowerCase();
+    const isAttachment = /\battachment\b/i.test(contentDisposition);
+    const isDownloadContentType =
+      !contentType.includes('text/html') &&
+      /(application\/zip|application\/x-zip|application\/octet-stream|application\/x-msdownload|application\/pdf|application\/x-gzip|application\/x-7z|application\/x-rar|application\/vnd\.android\.package-archive|application\/x-apple-diskimage)/i.test(
+        contentType,
+      );
+
+    if (isAttachment || isDownloadContentType) {
+      return {
+        transport: 'epoxy-tls',
+        wispEndpoint: wispUrl,
+        finalUrl: currentUrl.href,
+        downloadUrl: currentUrl.href,
+        downloadFilename: parseContentDispositionFilename(contentDisposition),
+      };
+    }
+
     if (
       contentType.includes('text/html') ||
       contentType.includes('application/xhtml') ||

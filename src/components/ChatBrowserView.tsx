@@ -219,7 +219,7 @@ function InlineProfileSetup({
               onClick={() => void onSignOut()}
               className="px-3.5 h-10 rounded-xl text-xs font-medium text-[#cbc7e3] hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] cursor-pointer"
             >
-              Switch Google Account
+              Switch Account
             </button>
             <button
               type="submit"
@@ -607,7 +607,7 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
     );
   }
 
-  // Gate 2: Signed-in Google user must create their Vesper @username profile first
+  // Gate 2: Signed-in user must have a Vesper @username profile first
   if (!profile) {
     const seedDisplay = (user.displayName || 'Player').trim().slice(0, 40);
     const seedHandle = normalizeUsername(

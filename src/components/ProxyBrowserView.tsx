@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
+  Download,
   Globe,
   Lock,
   Maximize2,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   EPOXY_TLS_VERSION,
+  isDownloadableProxyUrl,
   loadUrlViaProxy,
   resolveInputToUrl,
   type ProxyLoadResult,
@@ -65,8 +67,102 @@ export function ProxyBrowserView({
   const [loading, setLoading] = useState(Boolean(initialUrl));
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [downloadBanner, setDownloadBanner] = useState<string | null>(null);
+  const downloadTimerRef = useRef<number | null>(null);
 
   const currentUrl = historyIndex >= 0 ? history[historyIndex] : '';
+
+  const showDownloadToast = useCallback((label: string) => {
+    if (downloadTimerRef.current !== null) {
+      window.clearTimeout(downloadTimerRef.current);
+    }
+    setDownloadBanner(label);
+    downloadTimerRef.current = window.setTimeout(() => {
+      setDownloadBanner(null);
+      downloadTimerRef.current = null;
+    }, 3600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (downloadTimerRef.current !== null) {
+        window.clearTimeout(downloadTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerBrowserDownload = useCallback(
+    async (opts: { url?: string; dataUrl?: string; ref?: string; filename?: string }) => {
+      const cleanName = (opts.filename || '')
+        .replace(/[/\\?%*:|"<>]/g, '_')
+        .trim();
+
+      if (opts.dataUrl && /^data:[a-z0-9.+-]+\/[a-z0-9.+-]+/i.test(opts.dataUrl)) {
+        try {
+          const blob = await (await fetch(opts.dataUrl)).blob();
+          const blobUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = cleanName || 'download';
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          window.setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+          showDownloadToast(`Downloading ${cleanName || 'file'}...`);
+        } catch {
+          // Ignore malformed data URLs
+        }
+        return;
+      }
+
+      if (!opts.url) return;
+      let parsedTarget: URL;
+      try {
+        parsedTarget = new URL(opts.url);
+      } catch {
+        return;
+      }
+      if (parsedTarget.protocol !== 'http:' && parsedTarget.protocol !== 'https:') {
+        return;
+      }
+
+      let safeRef = '';
+      if (opts.ref) {
+        try {
+          const parsedRef = new URL(opts.ref);
+          if (
+            (parsedRef.protocol === 'http:' || parsedRef.protocol === 'https:') &&
+            parsedRef.origin === parsedTarget.origin
+          ) {
+            safeRef = parsedRef.href;
+          }
+        } catch {
+          // Ignore invalid referer
+        }
+      }
+
+      const downloadEndpoint =
+        `/api/proxy?url=${encodeURIComponent(parsedTarget.href)}&dl=1` +
+        (safeRef ? `&ref=${encodeURIComponent(safeRef)}` : '');
+
+      const guessedName =
+        cleanName ||
+        decodeURIComponent(parsedTarget.pathname.split('/').filter(Boolean).pop() || '') ||
+        'file';
+
+      const a = document.createElement('a');
+      a.href = downloadEndpoint;
+      a.download = cleanName || '';
+      a.rel = 'noopener noreferrer';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showDownloadToast(`Starting download (${guessedName})...`);
+    },
+    [showDownloadToast],
+  );
 
   useEffect(() => {
     if (!loading) return;
@@ -80,6 +176,14 @@ export function ProxyBrowserView({
       setErrorMsg(null);
       try {
         const result = await loadUrlViaProxy(targetUrl, proxySettings, reqOpts);
+        if (result.downloadUrl) {
+          setLoading(false);
+          void triggerBrowserDownload({
+            url: result.downloadUrl,
+            filename: result.downloadFilename,
+          });
+          return;
+        }
         setPageState(result);
         setAddressInput(result.finalUrl);
         try {
@@ -96,12 +200,16 @@ export function ProxyBrowserView({
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load site');
       }
     },
-    [onUpdateTabInfo, proxySettings],
+    [onUpdateTabInfo, proxySettings, triggerBrowserDownload],
   );
 
   const navigateTo = useCallback(
     (rawInput: string, reqOpts?: ProxyRequestOptions) => {
       const targetUrl = resolveInputToUrl(rawInput, proxySettings.searchEngine);
+      if (reqOpts?.method !== 'POST' && isDownloadableProxyUrl(targetUrl)) {
+        void triggerBrowserDownload({ url: targetUrl, ref: currentUrl });
+        return;
+      }
       setHistory((prev) => {
         const next = [...prev.slice(0, historyIndex + 1), targetUrl];
         setHistoryIndex(next.length - 1);
@@ -110,7 +218,7 @@ export function ProxyBrowserView({
       setAddressInput(targetUrl);
       void performLoad(targetUrl, reqOpts);
     },
-    [historyIndex, performLoad, proxySettings.searchEngine],
+    [currentUrl, historyIndex, performLoad, proxySettings.searchEngine, triggerBrowserDownload],
   );
 
   useEffect(() => {
@@ -149,13 +257,28 @@ export function ProxyBrowserView({
         | {
             type?: string;
             url?: string;
+            dataUrl?: string;
+            ref?: string;
+            filename?: string;
             title?: string;
             navigate?: boolean;
             method?: 'GET' | 'POST';
             formBody?: string;
           }
         | undefined;
-      if (!data || data.type !== 'vesper-proxy-nav' || !data.url) return;
+      if (!data) return;
+
+      if (data.type === 'vesper-proxy-download') {
+        void triggerBrowserDownload({
+          url: data.url,
+          dataUrl: data.dataUrl,
+          ref: data.ref || currentUrl,
+          filename: data.filename,
+        });
+        return;
+      }
+
+      if (data.type !== 'vesper-proxy-nav' || !data.url) return;
 
       if (data.navigate) {
         navigateTo(
@@ -176,7 +299,7 @@ export function ProxyBrowserView({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [navigateTo, onUpdateTabInfo]);
+  }, [currentUrl, navigateTo, onUpdateTabInfo, triggerBrowserDownload]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -438,6 +561,21 @@ export function ProxyBrowserView({
               className="w-full h-full border-0 bg-white"
             />
           )}
+
+          <AnimatePresence>
+            {downloadBanner && (
+              <motion.div
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 8 }}
+                transition={{ duration: 0.18 }}
+                className="absolute bottom-4 right-4 z-30 flex items-center gap-2 rounded-xl border border-white/[0.16] bg-[rgb(var(--vesper-surface-rgb)/0.95)] backdrop-blur-md px-3.5 py-2 text-xs font-medium text-white shadow-xl"
+              >
+                <Download className="w-3.5 h-3.5 text-[var(--vesper-accent)] shrink-0" aria-hidden="true" />
+                <span className="max-w-[260px] truncate">{downloadBanner}</span>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <AnimatePresence>
             {loading && currentUrl && (

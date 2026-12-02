@@ -2179,6 +2179,208 @@ export function createApp() {
     }
   });
 
+  const YT_VR_USER_AGENT =
+    "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+  const ytDirectStreamCache = new Map<
+    string,
+    { url: string; mimeType: string; at: number }
+  >();
+  const YT_STREAM_CACHE_TTL_MS = 20 * 60 * 1000;
+
+  function isSafeGoogleVideoUrl(rawUrl: string): boolean {
+    try {
+      const u = new URL(rawUrl);
+      return (
+        u.protocol === "https:" &&
+        (u.hostname === "googlevideo.com" || u.hostname.endsWith(".googlevideo.com"))
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  async function resolveYouTubeDirectStream(
+    videoId: string,
+    bypassCache = false,
+  ): Promise<{ url: string; mimeType: string } | null> {
+    if (!bypassCache) {
+      const cached = ytDirectStreamCache.get(videoId);
+      if (cached && Date.now() - cached.at < YT_STREAM_CACHE_TTL_MS) {
+        return { url: cached.url, mimeType: cached.mimeType };
+      }
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9_000);
+    try {
+      const resp = await fetch(
+        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "user-agent": YT_VR_USER_AGENT,
+          },
+          body: JSON.stringify({
+            videoId,
+            context: {
+              client: {
+                clientName: "ANDROID_VR",
+                clientVersion: "1.60.19",
+                deviceMake: "Oculus",
+                deviceModel: "Quest 3",
+                osName: "Android",
+                osVersion: "12L",
+                hl: "en",
+                gl: "US",
+              },
+            },
+          }),
+          signal: controller.signal,
+        },
+      );
+      clearTimeout(timer);
+      if (!resp.ok) return null;
+
+      const data = (await resp.json()) as {
+        playabilityStatus?: { status?: string };
+        streamingData?: {
+          formats?: Array<{ url?: string; mimeType?: string; itag?: number }>;
+        };
+      };
+
+      const formats = Array.isArray(data?.streamingData?.formats)
+        ? data.streamingData.formats
+        : [];
+      const best =
+        formats.find(
+          (f) =>
+            typeof f?.url === "string" &&
+            isSafeGoogleVideoUrl(f.url) &&
+            String(f.mimeType || "").includes("video/mp4"),
+        ) ||
+        formats.find(
+          (f) => typeof f?.url === "string" && isSafeGoogleVideoUrl(f.url),
+        );
+
+      if (!best?.url) return null;
+
+      const mimeType =
+        String(best.mimeType || "video/mp4").split(";")[0].trim() || "video/mp4";
+
+      if (ytDirectStreamCache.size >= 80) {
+        const oldest = ytDirectStreamCache.keys().next().value;
+        if (oldest) ytDirectStreamCache.delete(oldest);
+      }
+      ytDirectStreamCache.set(videoId, {
+        url: best.url,
+        mimeType,
+        at: Date.now(),
+      });
+      return { url: best.url, mimeType };
+    } catch {
+      clearTimeout(timer);
+      return null;
+    }
+  }
+
+  app.all("/api/youtube/stream/:id", async (req: Request, res: Response) => {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      return res.status(405).json({ error: "Method not allowed" });
+    }
+    const id = String(req.params.id || "").trim();
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id)) {
+      return res.status(400).json({ error: "Invalid YouTube video ID" });
+    }
+
+    let resolved = await resolveYouTubeDirectStream(id);
+    if (!resolved) {
+      return res.status(404).json({ error: "Direct stream unavailable for this video" });
+    }
+
+    const chunkLimit = IS_VERCEL ? 2_500_000 : 4_000_000;
+    const rawRange =
+      typeof req.headers.range === "string" ? req.headers.range.trim() : "";
+
+    let upstreamRangeHeader: string | undefined;
+    if (req.method === "GET") {
+      const match = /^bytes=(\d+)-(\d*)$/i.exec(rawRange);
+      if (match) {
+        const start = Number(match[1]);
+        const requestedEnd = match[2] ? Number(match[2]) : undefined;
+        const effectiveEnd =
+          requestedEnd !== undefined && requestedEnd >= start
+            ? Math.min(requestedEnd, start + chunkLimit - 1)
+            : start + chunkLimit - 1;
+        upstreamRangeHeader = `bytes=${start}-${effectiveEnd}`;
+      } else {
+        upstreamRangeHeader = `bytes=0-${chunkLimit - 1}`;
+      }
+    }
+
+    const fetchSlice = async (targetUrl: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 14_000);
+      try {
+        const headers: Record<string, string> = {
+          "user-agent": YT_VR_USER_AGENT,
+        };
+        if (upstreamRangeHeader) {
+          headers.range = upstreamRangeHeader;
+        }
+        const upstream = await fetch(targetUrl, {
+          method: req.method === "HEAD" ? "HEAD" : "GET",
+          headers,
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        return upstream;
+      } catch {
+        clearTimeout(timer);
+        return null;
+      }
+    };
+
+    let upstream = await fetchSlice(resolved.url);
+    if (upstream && (upstream.status === 403 || upstream.status === 410)) {
+      ytDirectStreamCache.delete(id);
+      const refreshed = await resolveYouTubeDirectStream(id, true);
+      if (refreshed) {
+        resolved = refreshed;
+        upstream = await fetchSlice(resolved.url);
+      }
+    }
+
+    if (!upstream || !upstream.ok) {
+      return res
+        .status(upstream?.status === 416 ? 416 : 502)
+        .json({ error: "Unable to stream video" });
+    }
+
+    const contentType = upstream.headers.get("content-type") || resolved.mimeType;
+    const contentLength = upstream.headers.get("content-length");
+    const contentRange = upstream.headers.get("content-range");
+
+    res.status(upstream.status);
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("Cache-Control", "no-store");
+    if (contentLength) res.setHeader("Content-Length", contentLength);
+    if (contentRange) res.setHeader("Content-Range", contentRange);
+
+    if (req.method === "HEAD" || !upstream.body) {
+      return res.end();
+    }
+
+    try {
+      await pipeline(Readable.fromWeb(upstream.body as any), res);
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).json({ error: "Video stream interrupted" });
+      }
+    }
+  });
+
   // 1c. Vesper AI Chat Endpoint (Server-side Gemini API)
   app.post("/api/ai/chat", async (req: Request, res: Response) => {
     const apiKey = String(process.env.GEMINI_API_KEY || "").trim();

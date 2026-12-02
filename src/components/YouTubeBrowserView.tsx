@@ -80,6 +80,8 @@ export function YouTubeBrowserView({
   onOpenInProxy,
 }: YouTubeBrowserViewProps) {
   const playerIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const playerVideoRef = useRef<HTMLVideoElement | null>(null);
+  const playerStageRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [searchInput, setSearchInput] = useState(() =>
@@ -95,7 +97,8 @@ export function YouTubeBrowserView({
 
   const [selectedChannel, setSelectedChannel] = useState<YouTubeChannel | null>(null);
   const [activeVideo, setActiveVideo] = useState<YouTubeVideo | null>(null);
-  const [useStandardDomain, setUseStandardDomain] = useState(false);
+  const [playerMode, setPlayerMode] = useState<'direct' | 'embed' | 'nocookie'>('direct');
+  const [directStreamError, setDirectStreamError] = useState(false);
   const [theaterMode, setTheaterMode] = useState(false);
 
   const [subscriptions, setSubscriptions] = useState<YouTubeChannel[]>(() =>
@@ -336,7 +339,8 @@ export function YouTubeBrowserView({
         publishedTime: '',
       };
       setActiveVideo(fallback);
-      setUseStandardDomain(false);
+      setPlayerMode('direct');
+      setDirectStreamError(false);
       if (seed) {
         recordHistory(seed);
         return;
@@ -405,6 +409,25 @@ export function YouTubeBrowserView({
   };
 
   const handleFullscreen = () => {
+    if (playerMode === 'direct') {
+      const videoEl = playerVideoRef.current as
+        | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
+        | null;
+      if (videoEl?.requestFullscreen) {
+        videoEl.requestFullscreen().catch(() => {
+          videoEl.webkitEnterFullscreen?.();
+        });
+        return;
+      }
+      if (videoEl?.webkitEnterFullscreen) {
+        videoEl.webkitEnterFullscreen();
+        return;
+      }
+      if (playerStageRef.current?.requestFullscreen) {
+        playerStageRef.current.requestFullscreen().catch(() => {});
+      }
+      return;
+    }
     const el = playerIframeRef.current;
     if (el && el.requestFullscreen) {
       el.requestFullscreen().catch(() => {});
@@ -456,16 +479,28 @@ export function YouTubeBrowserView({
   const isIdleSearchPrompt =
     activeTab === 'search' && !submittedQuery && !activeVideo && !loading;
 
+  const embedOrigin =
+    typeof window !== 'undefined'
+      ? `&origin=${encodeURIComponent(window.location.origin)}`
+      : '';
+
   const embedSrc = activeVideo
     ? `https://${
-        useStandardDomain ? 'www.youtube.com' : 'www.youtube-nocookie.com'
-      }/embed/${encodeURIComponent(activeVideo.id)}?autoplay=1&rel=0&playsinline=1`
+        playerMode === 'embed' ? 'www.youtube.com' : 'www.youtube-nocookie.com'
+      }/embed/${encodeURIComponent(activeVideo.id)}?autoplay=1&rel=0&playsinline=1${embedOrigin}`
     : '';
 
+  const cyclePlayerMode = () => {
+    setDirectStreamError(false);
+    setPlayerMode((prev) =>
+      prev === 'direct' ? 'embed' : prev === 'embed' ? 'nocookie' : 'direct',
+    );
+  };
+
   return (
-    <div className="relative z-10 mx-auto max-w-[1340px] px-4 sm:px-6 pt-3 pb-28">
+    <div className="relative z-10 mx-auto max-w-[1340px] px-4 sm:px-6 pt-3 pb-36">
       {/* Top YouTube Header & Navigation */}
-      <div className="rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.82)] backdrop-blur-2xl p-4 sm:p-5 mb-6 shadow-xl">
+      <div className="rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.82)] backdrop-blur-2xl p-3.5 sm:p-4 mb-4 shadow-xl">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-4">
           <div className="flex items-center gap-3">
             <button
@@ -826,12 +861,18 @@ export function YouTubeBrowserView({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setUseStandardDomain((v) => !v)}
-                    title="Switch YouTube embed host if video fails to play"
+                    onClick={cyclePlayerMode}
+                    title="Switch playback source if a video is restricted"
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/[0.05] hover:bg-white/[0.12] border border-white/[0.1] text-[#cbc7e3] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{useStandardDomain ? 'Standard Embed' : 'Privacy Embed'}</span>
+                    <span>
+                      {playerMode === 'direct'
+                        ? 'Direct Stream'
+                        : playerMode === 'embed'
+                          ? 'YouTube Embed'
+                          : 'Privacy Embed'}
+                    </span>
                   </button>
 
                   <button
@@ -871,10 +912,73 @@ export function YouTubeBrowserView({
                 </div>
               </div>
 
-              <div className="relative aspect-video w-full bg-black">
-                {!(suspendWhenInactive && !isActive) ? (
+              <div
+                ref={playerStageRef}
+                className="relative aspect-video w-full max-h-[55vh] bg-black flex items-center justify-center overflow-hidden"
+              >
+                {suspendWhenInactive && !isActive ? (
+                  <div className="w-full h-full flex items-center justify-center text-xs text-[#9e9bb8]">
+                    Player paused while tab is in background
+                  </div>
+                ) : playerMode === 'direct' ? (
+                  !directStreamError ? (
+                    <video
+                      key={`direct-${activeVideo.id}`}
+                      ref={playerVideoRef}
+                      src={`/api/youtube/stream/${encodeURIComponent(activeVideo.id)}`}
+                      poster={activeVideo.thumbnail}
+                      controls
+                      autoPlay
+                      playsInline
+                      preload="metadata"
+                      onError={() => setDirectStreamError(true)}
+                      className="w-full h-full object-contain bg-black"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex flex-col items-center justify-center gap-3 px-6 text-center bg-black/95">
+                      <p className="text-sm font-medium text-white">
+                        Direct stream unavailable for this video
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDirectStreamError(false);
+                            setPlayerMode('embed');
+                          }}
+                          className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-white text-[#141220] hover:bg-violet-100 transition-colors cursor-pointer"
+                        >
+                          Try YouTube Embed
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDirectStreamError(false);
+                            setPlayerMode('nocookie');
+                          }}
+                          className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-white/[0.1] hover:bg-white/[0.18] border border-white/[0.15] text-white transition-colors cursor-pointer"
+                        >
+                          Privacy Embed
+                        </button>
+                        {onOpenInProxy && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenInProxy(
+                                `https://www.youtube.com/watch?v=${encodeURIComponent(activeVideo.id)}`,
+                              )
+                            }
+                            className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] hover:bg-white/[0.14] border border-white/[0.1] text-[#cbc7e3] hover:text-white transition-colors cursor-pointer"
+                          >
+                            Open in Proxy
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )
+                ) : (
                   <iframe
-                    key={`${activeVideo.id}-${useStandardDomain ? 'std' : 'nocookie'}`}
+                    key={`${activeVideo.id}-${playerMode}`}
                     ref={playerIframeRef}
                     src={embedSrc}
                     title={activeVideo.title}
@@ -883,20 +987,16 @@ export function YouTubeBrowserView({
                     allowFullScreen
                     className="w-full h-full border-0"
                   />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center text-xs text-[#9e9bb8]">
-                    Player paused while tab is in background
-                  </div>
                 )}
               </div>
 
               {/* Video & Channel Details + Subscribe Button */}
-              <div className="p-4 sm:p-5 flex flex-col gap-4">
+              <div className="p-3.5 sm:p-4 flex flex-col gap-3">
                 <div className="min-w-0">
-                  <h2 className="font-display text-lg sm:text-xl font-semibold text-white leading-snug">
+                  <h2 className="font-display text-base sm:text-lg font-semibold text-white leading-snug">
                     {activeVideo.title}
                   </h2>
-                  <p className="text-xs sm:text-sm text-[#a5a1c0] mt-1">
+                  <p className="text-xs text-[#a5a1c0] mt-0.5">
                     {activeVideo.views && (
                       <span className="tabular-nums">{activeVideo.views}</span>
                     )}
@@ -907,7 +1007,7 @@ export function YouTubeBrowserView({
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/[0.08]">
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-white/[0.08]">
                   <div className="flex items-center gap-3 min-w-0">
                     <button
                       type="button"
@@ -988,7 +1088,7 @@ export function YouTubeBrowserView({
             {!theaterMode && upNextVideos.length > 0 && (
               <aside
                 aria-label="Up Next"
-                className="rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.82)] backdrop-blur-2xl p-3.5 flex flex-col max-h-[600px]"
+                className="rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.82)] backdrop-blur-2xl p-3.5 flex flex-col max-h-[540px]"
               >
                 <div className="flex items-center justify-between px-1 pb-3 mb-2 border-b border-white/[0.08]">
                   <h3 className="font-display text-sm font-semibold text-white">Up Next</h3>

@@ -19,8 +19,8 @@ import { AccountModal } from './components/AccountModal';
 import { UpdateLogsModal } from './components/UpdateLogsModal';
 import {
   AuthProvider,
-  FirebaseErrorBoundary,
   useVesperAuth,
+  WorkspaceErrorBoundary,
 } from './lib/AuthContext';
 import { resolveInputToUrl } from './lib/epoxyProxy';
 import { requestPersistentGameStorage } from './lib/gameSaves';
@@ -55,9 +55,60 @@ const WAVE_ANIM_KEY = 'quasar.arcade.waveAnim.v1';
 const BG_SETTINGS_KEY = 'vesper.background.v1';
 const PROXY_SETTINGS_KEY = 'vesper.proxy.v1';
 const PERF_MODE_KEY = 'vesper.performance.v1';
+const SESSION_TABS_KEY = 'vesper.session.tabs.v1';
+const SESSION_ACTIVE_TAB_KEY = 'vesper.session.activeTab.v1';
 
 const DEFAULT_PINS = ['slope', '2048', 'retro-bowl', 'monkey-mart', 'polytrack'];
 const DEFAULT_TABS: WorkspaceTab[] = [{ id: 'home-1', title: 'New tab', kind: 'home' }];
+const VALID_TAB_KINDS = new Set<WorkspaceTab['kind']>([
+  'home',
+  'games',
+  'favorites',
+  'recent',
+  'music',
+  'youtube',
+  'ai',
+  'chat',
+  'proxy',
+  'settings',
+  'game',
+]);
+
+function readSessionTabs(): { tabs: WorkspaceTab[]; activeTabId: string; restored: boolean } {
+  try {
+    const rawTabs = sessionStorage.getItem(SESSION_TABS_KEY);
+    if (!rawTabs) {
+      return { tabs: DEFAULT_TABS, activeTabId: DEFAULT_TABS[0].id, restored: false };
+    }
+    const parsed = JSON.parse(rawTabs);
+    if (!Array.isArray(parsed)) {
+      return { tabs: DEFAULT_TABS, activeTabId: DEFAULT_TABS[0].id, restored: false };
+    }
+    const validTabs = parsed.filter((item): item is WorkspaceTab => {
+      if (!item || typeof item !== 'object') return false;
+      const t = item as Partial<WorkspaceTab>;
+      if (typeof t.id !== 'string' || !t.id.trim()) return false;
+      if (typeof t.title !== 'string' || !t.title.trim()) return false;
+      if (!t.kind || !VALID_TAB_KINDS.has(t.kind)) return false;
+      if (t.kind === 'game' && (typeof t.gameSlug !== 'string' || !t.gameSlug.trim())) {
+        return false;
+      }
+      return true;
+    });
+    if (validTabs.length === 0) {
+      return { tabs: DEFAULT_TABS, activeTabId: DEFAULT_TABS[0].id, restored: false };
+    }
+    const savedActive = sessionStorage.getItem(SESSION_ACTIVE_TAB_KEY) || '';
+    const activeTabId = validTabs.some((t) => t.id === savedActive)
+      ? savedActive
+      : validTabs[0].id;
+    const restoredNonHome =
+      validTabs.some((t) => t.kind !== 'home') || activeTabId !== DEFAULT_TABS[0].id;
+    return { tabs: validTabs, activeTabId, restored: restoredNonHome };
+  } catch {
+    return { tabs: DEFAULT_TABS, activeTabId: DEFAULT_TABS[0].id, restored: false };
+  }
+}
 
 function readStringArray(
   key: string,
@@ -100,18 +151,19 @@ function VesperWorkspace() {
   const [categories, setCategories] = useState<{ name: GameCategory; count: number }[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [initialSession] = useState(() => readSessionTabs());
   const [splashPhase, setSplashPhase] = useState<SplashPhase>(() => {
     const hasQueryGame = new URLSearchParams(window.location.search).has('game');
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    return hasQueryGame || reduced ? 'done' : 'loading';
+    return hasQueryGame || reduced || initialSession.restored ? 'done' : 'loading';
   });
   const [minSplashTimeElapsed, setMinSplashTimeElapsed] = useState(
     () => splashPhase === 'done',
   );
   const [splashProgress, setSplashProgress] = useState(14);
 
-  const [tabs, setTabs] = useState<WorkspaceTab[]>(DEFAULT_TABS);
-  const [activeTabId, setActiveTabId] = useState<string>(DEFAULT_TABS[0].id);
+  const [tabs, setTabs] = useState<WorkspaceTab[]>(() => initialSession.tabs);
+  const [activeTabId, setActiveTabId] = useState<string>(() => initialSession.activeTabId);
   const [catalogSearchSeed, setCatalogSearchSeed] = useState('');
 
   const [favorites, setFavorites] = useState<string[]>(() =>
@@ -252,7 +304,7 @@ function VesperWorkspace() {
     ]);
   }, [activeTabId]);
 
-  // Ensure refreshes always start cleanly with zero stale clumped tabs & durable game storage
+  // Clean legacy localStorage tabs and request durable game storage
   useEffect(() => {
     try {
       localStorage.removeItem('vesper.tabs.v1');
@@ -262,6 +314,16 @@ function VesperWorkspace() {
     }
     void requestPersistentGameStorage();
   }, []);
+
+  // Persist open tabs per browser tab in sessionStorage so long-idle browser discards/reloads resume where you left off
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(SESSION_TABS_KEY, JSON.stringify(tabs));
+      sessionStorage.setItem(SESSION_ACTIVE_TAB_KEY, activeTabId);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [tabs, activeTabId]);
 
   useEffect(() => {
     if (splashPhase !== 'loading') return;
@@ -319,9 +381,18 @@ function VesperWorkspace() {
     fetchCatalog();
   }, [fetchCatalog]);
 
-  // Open ?game=<slug> if provided on initial load
+  // Drop stale restored game tabs only after catalog loads, and open ?game=<slug> if provided
   useEffect(() => {
     if (games.length === 0) return;
+    const validSlugs = new Set(games.map((g) => g.slug));
+    setTabs((prev) => {
+      const filtered = prev.filter(
+        (t) => t.kind !== 'game' || (t.gameSlug && validSlugs.has(t.gameSlug)),
+      );
+      if (filtered.length === prev.length) return prev;
+      return filtered.length > 0 ? filtered : DEFAULT_TABS;
+    });
+
     const slug = new URLSearchParams(window.location.search).get('game');
     if (!slug) return;
     const match = games.find((g) => g.slug === slug);
@@ -640,6 +711,57 @@ function VesperWorkspace() {
     [gameAccessOrder, perfProfile.maxResidentGameTabs],
   );
 
+  // Hold a lightweight Web Lock while a game tab is open to discourage Chromium from discarding backgrounded game tabs
+  const hasOpenGameTabs = openGameTabs.length > 0;
+  useEffect(() => {
+    if (!hasOpenGameTabs || typeof navigator === 'undefined' || !navigator.locks?.request) {
+      return;
+    }
+    let released = false;
+    let releaseLock: (() => void) | null = null;
+
+    const acquire = () => {
+      if (released || releaseLock) return;
+      try {
+        void navigator.locks
+          .request('vesper-active-game-session', { mode: 'exclusive' }, () => {
+            return new Promise<void>((resolve) => {
+              if (released) {
+                resolve();
+                return;
+              }
+              releaseLock = () => {
+                releaseLock = null;
+                resolve();
+              };
+            });
+          })
+          .catch(() => {});
+      } catch {
+        // Ignore unsupported lock options
+      }
+    };
+
+    const release = () => {
+      releaseLock?.();
+    };
+
+    const onPageShow = () => {
+      if (!released) acquire();
+    };
+
+    acquire();
+    window.addEventListener('pagehide', release);
+    window.addEventListener('pageshow', onPageShow);
+
+    return () => {
+      released = true;
+      window.removeEventListener('pagehide', release);
+      window.removeEventListener('pageshow', onPageShow);
+      release();
+    };
+  }, [hasOpenGameTabs]);
+
   const updateProxyTabInfo = useCallback(
     (id: string, title: string, proxyUrl: string) => {
       setTabs((prev) =>
@@ -835,6 +957,7 @@ function VesperWorkspace() {
                 game={game}
                 isActive={isTabActive}
                 isResident={isTabResident}
+                restoredFromSession={initialSession.restored}
                 lowEnd={perfProfile.isLowEnd}
                 isFavorite={favoriteSet.has(game.slug)}
                 isPinned={pinnedSet.has(game.slug)}
@@ -942,10 +1065,10 @@ function VesperWorkspace() {
 
 export default function App() {
   return (
-    <FirebaseErrorBoundary fallbackTitle="Vesper Workspace Error">
+    <WorkspaceErrorBoundary fallbackTitle="Vesper Workspace Error">
       <AuthProvider>
         <VesperWorkspace />
       </AuthProvider>
-    </FirebaseErrorBoundary>
+    </WorkspaceErrorBoundary>
   );
 }

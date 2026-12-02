@@ -116,7 +116,7 @@ export function SettingsView({
   onOpenUpdateLogs,
   onResetShortcuts,
 }: SettingsViewProps) {
-  const { user, profile, signOut } = useVesperAuth();
+  const { profile, signOut } = useVesperAuth();
   const [nameInput, setNameInput] = useState(userName);
   const [savedBanner, setSavedBanner] = useState(false);
   const [wispInput, setWispInput] = useState(proxySettings.wispUrl);
@@ -264,14 +264,12 @@ export function SettingsView({
                 <h2 className="text-base font-semibold text-white truncate">
                   {profile
                     ? `${profile.displayName} (@${profile.username})`
-                    : user
-                      ? 'Finish Vesper Account Setup'
-                      : 'Vesper Community Account'}
+                    : 'Vesper Community Account'}
                 </h2>
                 <p className="text-xs text-[#9e9bb8]">
                   {profile
                     ? profile.bio || 'Signed in for Vesper Chat rooms and direct messages.'
-                    : 'Create an account with your @username to unlock Vesper Chat.'}
+                    : 'Create an account with your username and password to unlock Vesper Chat.'}
                 </p>
               </div>
             </div>
@@ -281,9 +279,9 @@ export function SettingsView({
                 onClick={onOpenAccount}
                 className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-white text-[#141220] hover:bg-violet-100 transition-colors cursor-pointer whitespace-nowrap"
               >
-                {profile ? 'Edit Account' : user ? 'Finish Setup' : 'Sign In / Create'}
+                {profile ? 'Edit Account' : 'Sign In / Create'}
               </button>
-              {user && (
+              {profile && (
                 <button
                   type="button"
                   onClick={() => void signOut()}

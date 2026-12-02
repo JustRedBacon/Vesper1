@@ -66,8 +66,17 @@ export function HomeStage({
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 15_000);
-    return () => window.clearInterval(id);
+    const id = window.setInterval(() => {
+      if (!document.hidden) setNow(new Date());
+    }, 15_000);
+    const onVisibility = () => {
+      if (!document.hidden) setNow(new Date());
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
   useEffect(() => {

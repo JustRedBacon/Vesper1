@@ -17,6 +17,7 @@ interface GameTabPlayerProps {
   game: GameItem;
   isActive: boolean;
   isResident?: boolean;
+  restoredFromSession?: boolean;
   lowEnd?: boolean;
   isFavorite: boolean;
   isPinned: boolean;
@@ -29,6 +30,7 @@ export function GameTabPlayer({
   game,
   isActive,
   isResident = true,
+  restoredFromSession = false,
   lowEnd = false,
   isFavorite,
   isPinned,
@@ -43,7 +45,7 @@ export function GameTabPlayer({
   const [imgErr, setImgErr] = useState(false);
   const [saveFlushed, setSaveFlushed] = useState(false);
   const [iframeMounted, setIframeMounted] = useState(true);
-  const [resumedSession, setResumedSession] = useState(false);
+  const [resumedSession, setResumedSession] = useState(() => restoredFromSession);
   const [loadProgress, setLoadProgress] = useState(12);
   const [dismissedHeavyTip, setDismissedHeavyTip] = useState(false);
 
@@ -61,6 +63,7 @@ export function GameTabPlayer({
     setImgErr(false);
     setLoadProgress(12);
     const progressTimer = window.setInterval(() => {
+      if (document.hidden) return;
       setLoadProgress((prev) => {
         if (prev >= 92) return prev;
         const step = prev < 45 ? 11 : prev < 75 ? 6 : 2;
@@ -120,6 +123,39 @@ export function GameTabPlayer({
       }
     }
   }, [isActive, loading, iframeMounted, game.isExternal]);
+
+  // Flush game save immediately when the browser tab goes hidden, frozen, or unloaded
+  useEffect(() => {
+    if (game.isExternal || !iframeMounted) return;
+    const flushToGameFrame = () => {
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'vesper-flush-save', source: 'lifecycle' },
+          window.location.origin,
+        );
+      } catch {
+        // Ignore cross-frame timing issues
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushToGameFrame();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    document.addEventListener('freeze', flushToGameFrame);
+    window.addEventListener('pagehide', flushToGameFrame);
+    window.addEventListener('beforeunload', flushToGameFrame);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('freeze', flushToGameFrame);
+      window.removeEventListener('pagehide', flushToGameFrame);
+      window.removeEventListener('beforeunload', flushToGameFrame);
+    };
+  }, [game.isExternal, iframeMounted]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -397,7 +433,7 @@ export function GameTabPlayer({
                     </p>
                     <p className="text-xs text-[#a5a1c0] mb-4">
                       {game.author} <span aria-hidden="true">·</span>{' '}
-                      {resumedSession ? 'Resuming saved session...' : 'Loading game...'}
+                      {resumedSession ? 'Restoring saved progress...' : 'Loading game...'}
                     </p>
                     <div className="w-full space-y-2">
                       <div

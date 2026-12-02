@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
-  ExternalLink,
   Eye,
   EyeOff,
   Lock,
@@ -11,13 +10,9 @@ import {
 } from 'lucide-react';
 import {
   AVATAR_COLORS,
-  FIREBASE_AUTH_PROVIDERS_URL,
-  formatFirebaseAuthError,
   normalizeUsername,
-  saveUserProfile,
   USERNAME_REGEX,
-  type FormattedAuthError,
-} from '../lib/firebase';
+} from '../lib/chatClient';
 import { useVesperAuth } from '../lib/AuthContext';
 
 interface AccountModalProps {
@@ -28,12 +23,12 @@ interface AccountModalProps {
 
 export function AccountModal({ open, onClose, onProfileReady }: AccountModalProps) {
   const {
-    user,
     profile,
     authError,
     clearAuthError,
     signInWithPassword,
     createAccount,
+    saveProfile,
     signOut,
   } = useVesperAuth();
 
@@ -46,7 +41,6 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
   const [bio, setBio] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [formattedAuthErr, setFormattedAuthErr] = useState<FormattedAuthError | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -55,26 +49,12 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
       setDisplayName(profile.displayName);
       setAvatarColor(profile.avatarColor || AVATAR_COLORS[0]);
       setBio(profile.bio || '');
-    } else if (user) {
-      const seedName = (user.displayName || 'Player').trim().slice(0, 40);
-      const seedHandle = normalizeUsername(
-        user.displayName || user.email?.split('@')[0] || 'player',
-      );
-      setDisplayName(seedName);
-      setUsername(
-        seedHandle.length >= 3
-          ? seedHandle
-          : `player_${user.uid.slice(0, 4).toLowerCase()}`,
-      );
-      setAvatarColor(AVATAR_COLORS[0]);
-      setBio('');
     } else {
       setPassword('');
     }
     setShowPassword(false);
     setError(null);
-    setFormattedAuthErr(authError);
-  }, [open, profile, user, authError]);
+  }, [open, profile]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,13 +72,10 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
 
     setSubmitting(true);
     setError(null);
-    setFormattedAuthErr(null);
     clearAuthError();
     try {
       if (authMode === 'signin') {
         await signInWithPassword(cleanHandle, password);
-        onProfileReady?.();
-        onClose();
       } else {
         await createAccount({
           username: cleanHandle,
@@ -107,13 +84,11 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
           avatarColor,
           bio: bio.trim(),
         });
-        onProfileReady?.();
-        onClose();
       }
+      onProfileReady?.();
+      onClose();
     } catch (err) {
-      const parsed = formatFirebaseAuthError(err);
-      setFormattedAuthErr(parsed);
-      setError(parsed.message);
+      setError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
       setSubmitting(false);
     }
@@ -121,14 +96,7 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
-    const cleanHandle = normalizeUsername(username);
-    if (!USERNAME_REGEX.test(cleanHandle)) {
-      setError(
-        'Username must be 3–24 characters (lowercase letters, numbers, or underscores).',
-      );
-      return;
-    }
+    if (!profile) return;
     if (!displayName.trim()) {
       setError('Please enter a display name.');
       return;
@@ -137,27 +105,21 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
     setSubmitting(true);
     setError(null);
     try {
-      await saveUserProfile(
-        user.uid,
-        {
-          username: cleanHandle,
-          displayName: displayName.trim(),
-          avatarColor,
-          bio: bio.trim(),
-        },
-        !profile,
-      );
+      await saveProfile({
+        displayName: displayName.trim(),
+        avatarColor,
+        bio: bio.trim(),
+      });
       onProfileReady?.();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save Vesper account.');
+      setError(err instanceof Error ? err.message : 'Unable to update Vesper account.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const activeSignInError = formattedAuthErr || authError;
-  const activeErrorMessage = error || activeSignInError?.message || null;
+  const activeErrorMessage = error || authError || null;
 
   return (
     <AnimatePresence>
@@ -182,20 +144,16 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
             <div className="flex items-start justify-between gap-4 mb-5">
               <div>
                 <h2 className="font-display text-xl font-bold text-white tracking-tight">
-                  {!user
+                  {!profile
                     ? authMode === 'signin'
                       ? 'Sign In to Vesper'
                       : 'Create Vesper Account'
-                    : profile
-                      ? 'Your Vesper Account'
-                      : 'Finish Creating Account'}
+                    : 'Your Vesper Account'}
                 </h2>
                 <p className="text-xs text-[#a5a1c0] mt-1">
-                  {!user
-                    ? 'Enter your username and password to access Vesper Chat.'
-                    : profile
-                      ? `Signed in as @${profile.username}`
-                      : 'Pick your public username and avatar badge for Vesper Chat.'}
+                  {!profile
+                    ? 'Sign in with a username and password to access Vesper Chat.'
+                    : `Signed in as @${profile.username}`}
                 </p>
               </div>
               <button
@@ -208,7 +166,7 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
               </button>
             </div>
 
-            {!user ? (
+            {!profile ? (
               <form onSubmit={handleAuthSubmit} className="space-y-4">
                 <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white/[0.05] border border-white/[0.08]">
                   <button
@@ -216,7 +174,6 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
                     onClick={() => {
                       setAuthMode('signin');
                       setError(null);
-                      setFormattedAuthErr(null);
                       clearAuthError();
                     }}
                     className={`h-8 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
@@ -232,7 +189,6 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
                     onClick={() => {
                       setAuthMode('signup');
                       setError(null);
-                      setFormattedAuthErr(null);
                       clearAuthError();
                     }}
                     className={`h-8 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
@@ -351,20 +307,9 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
                 )}
 
                 {activeErrorMessage && (
-                  <div className="text-xs text-rose-200 bg-rose-500/12 border border-rose-400/30 rounded-xl p-3.5 space-y-2.5">
-                    <p className="leading-relaxed">{activeErrorMessage}</p>
-                    {activeSignInError?.needsProviderSetup && (
-                      <a
-                        href={FIREBASE_AUTH_PROVIDERS_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.1] hover:bg-white/[0.18] text-white font-medium"
-                      >
-                        <span>Open Firebase Sign-in Providers</span>
-                        <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                      </a>
-                    )}
-                  </div>
+                  <p className="text-xs text-rose-200 bg-rose-500/12 border border-rose-400/30 rounded-xl px-3.5 py-2.5 leading-relaxed">
+                    {activeErrorMessage}
+                  </p>
                 )}
 
                 <button
@@ -390,14 +335,14 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
                     className="w-11 h-11 rounded-full flex items-center justify-center text-sm font-bold text-[#100f1a] shrink-0 shadow-inner"
                     style={{ backgroundColor: avatarColor }}
                   >
-                    {(displayName || username || 'V').slice(0, 2).toUpperCase()}
+                    {(displayName || profile.username || 'V').slice(0, 2).toUpperCase()}
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold text-white truncate">
                       {displayName || 'Your Name'}
                     </p>
                     <p className="text-xs text-[#9e9bb8] truncate">
-                      @{normalizeUsername(username) || 'username'}
+                      @{profile.username}
                     </p>
                   </div>
                 </div>
@@ -483,11 +428,7 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
                     disabled={submitting}
                     className="px-5 h-10 rounded-xl bg-white text-[#141220] hover:bg-violet-100 disabled:opacity-60 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    {submitting
-                      ? 'Saving...'
-                      : profile
-                        ? 'Save Changes'
-                        : 'Create Account'}
+                    {submitting ? 'Saving...' : 'Save Changes'}
                   </button>
                 </div>
               </form>

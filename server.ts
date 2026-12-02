@@ -4,8 +4,10 @@ import type { Request, Response } from "express";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { WebSocketServer, WebSocket } from "ws";
 import { server as wisp } from "@mercuryworkshop/wisp-js/server";
 import { createApp } from "./api/index.ts";
+import { chatStore, ChatServiceError } from "./api/_chatStore.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,6 +29,118 @@ const app = createApp();
 export { createApp };
 export default app;
 
+function setupChatWebSocket(server: http.Server) {
+  const wss = new WebSocketServer({ noServer: true });
+  const authedClients = new Map<WebSocket, string>();
+
+  chatStore.subscribe((event) => {
+    const payload = JSON.stringify(event);
+    for (const [ws, uid] of authedClients.entries()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (
+        (event.type === "message:created" || event.type === "channel:created") &&
+        event.channel.visibility === "dm" &&
+        !event.channel.memberUids.includes(uid)
+      ) {
+        continue;
+      }
+      if (
+        event.type === "message:deleted" &&
+        event.channel &&
+        event.channel.visibility === "dm" &&
+        !event.channel.memberUids.includes(uid)
+      ) {
+        continue;
+      }
+      ws.send(payload);
+    }
+  });
+
+  wss.on("connection", (ws) => {
+    let authedUid: string | null = null;
+    const authTimeout = setTimeout(() => {
+      if (!authedUid && ws.readyState === WebSocket.OPEN) {
+        ws.close(4401, "Authentication required");
+      }
+    }, 5000);
+
+    ws.on("message", (raw) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      if (!authedUid) {
+        if (msg.type !== "auth" || typeof msg.token !== "string") {
+          ws.send(JSON.stringify({ type: "error", message: "Authenticate first." }));
+          ws.close(4401, "Unauthorized");
+          return;
+        }
+        const profile = chatStore.verifyToken(msg.token);
+        if (!profile) {
+          ws.send(JSON.stringify({ type: "error", message: "Invalid session." }));
+          ws.close(4401, "Unauthorized");
+          return;
+        }
+        clearTimeout(authTimeout);
+        authedUid = profile.uid;
+        authedClients.set(ws, profile.uid);
+        chatStore.markOnline(profile.uid);
+        ws.send(
+          JSON.stringify({
+            type: "auth:ok",
+            profile,
+            onlineUids: chatStore.getOnlineUids(),
+          }),
+        );
+        return;
+      }
+
+      if (msg.type === "ping") {
+        ws.send(JSON.stringify({ type: "pong" }));
+        return;
+      }
+
+      try {
+        if (
+          msg.type === "message:send" &&
+          typeof msg.channelId === "string" &&
+          typeof msg.text === "string"
+        ) {
+          chatStore.sendMessage(authedUid, msg.channelId, msg.text);
+        } else if (
+          msg.type === "message:delete" &&
+          typeof msg.channelId === "string" &&
+          typeof msg.messageId === "string"
+        ) {
+          chatStore.deleteMessage(authedUid, msg.channelId, msg.messageId);
+        }
+      } catch (err) {
+        const message =
+          err instanceof ChatServiceError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Action failed";
+        ws.send(JSON.stringify({ type: "error", message }));
+      }
+    });
+
+    ws.on("close", () => {
+      clearTimeout(authTimeout);
+      if (authedUid) {
+        authedClients.delete(ws);
+        chatStore.markOffline(authedUid);
+        authedUid = null;
+      }
+    });
+  });
+
+  return wss;
+}
+
 async function startLocalServer() {
   const port = Number(process.env.PORT || 3000);
   const isProduction = process.env.NODE_ENV === "production";
@@ -47,16 +161,27 @@ async function startLocalServer() {
   }
 
   const server = http.createServer(app);
+  const chatWss = setupChatWebSocket(server);
 
-  // Tunnel MercuryWorkshop epoxy-tls streams over Wisp WebSocket on /wisp/
+  // Tunnel MercuryWorkshop epoxy-tls streams over Wisp and Vesper Chat over /ws/chat
   server.on("upgrade", (req, socket, head) => {
-    if (req.url && req.url.startsWith("/wisp/")) {
+    const reqUrl = req.url || "";
+    if (reqUrl.startsWith("/wisp/")) {
       wisp.routeRequest(req, socket, head);
+      return;
+    }
+    if (reqUrl === "/ws/chat" || reqUrl.startsWith("/ws/chat?")) {
+      chatWss.handleUpgrade(req, socket, head, (ws) => {
+        chatWss.emit("connection", ws, req);
+      });
+      return;
     }
   });
 
   server.listen(port, "0.0.0.0", () => {
-    console.log(`Vesper running on http://0.0.0.0:${port} (Wisp /wisp/ active)`);
+    console.log(
+      `Vesper running on http://0.0.0.0:${port} (Wisp /wisp/ & Chat /ws/chat active)`,
+    );
   });
 }
 

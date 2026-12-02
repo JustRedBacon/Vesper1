@@ -67,7 +67,7 @@ export function TopTabBar({
   onOpenAccount,
   onTriggerPanic,
 }: TopTabBarProps) {
-  const { user, profile } = useVesperAuth();
+  const { profile } = useVesperAuth();
 
   const renderIcon = (tab: WorkspaceTab) => {
     if (tab.kind === 'game' && tab.gameImage) {
@@ -238,7 +238,7 @@ export function TopTabBar({
                 <>
                   <UserCircle2 className="w-4 h-4 text-[var(--vesper-accent)] shrink-0" aria-hidden="true" />
                   <span className="hidden sm:inline">
-                    {user ? 'Finish Account' : 'Sign In'}
+                    Sign In
                   </span>
                 </>
               )}

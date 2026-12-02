@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   ArrowUp,
@@ -13,47 +13,27 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { useVesperAuth, WorkspaceErrorBoundary } from '../lib/AuthContext';
 import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  limit,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import { FirebaseErrorBoundary, useVesperAuth } from '../lib/AuthContext';
-import {
-  AVATAR_COLORS,
-  db,
-  handleFirestoreError,
-  normalizeUsername,
-  OperationType,
-  saveUserProfile,
-  USERNAME_REGEX,
+  createPublicChatChannel,
+  deleteChatMessage,
+  fetchChannelMessages,
+  fetchChatState,
+  openDirectMessageChannel,
+  sendChatMessage,
   type ChatChannel,
   type ChatMessage,
+  type ChatSocketEvent,
   type UserProfile,
-} from '../lib/firebase';
+} from '../lib/chatClient';
 
 interface ChatBrowserViewProps {
   lowEnd?: boolean;
 }
 
-const DEFAULT_CHANNELS: { id: string; name: string; description: string }[] = [
-  { id: 'general', name: 'general', description: 'Hang out and talk about anything in Vesper' },
-  { id: 'gaming', name: 'gaming', description: 'Share high scores, game tips, and Flash favorites' },
-  { id: 'music', name: 'music', description: 'Drop tracks, playlists, and listening picks' },
-  { id: 'lounge', name: 'lounge', description: 'Chill chat between classes or breaks' },
-];
-
-function formatMessageTime(ts?: { toDate?: () => Date } | null): string {
-  if (!ts?.toDate) return 'now';
-  const d = ts.toDate();
+function formatMessageTime(ts?: number): string {
+  if (!ts) return 'now';
+  const d = new Date(ts);
   const hours = d.getHours();
   const mins = String(d.getMinutes()).padStart(2, '0');
   const h12 = hours % 12 || 12;
@@ -61,195 +41,15 @@ function formatMessageTime(ts?: { toDate?: () => Date } | null): string {
   return `${h12}:${mins} ${suffix}`;
 }
 
-function getMillis(ts?: { toMillis?: () => number } | null): number {
-  return ts?.toMillis ? ts.toMillis() : Date.now();
-}
-
-function InlineProfileSetup({
-  userUid,
-  defaultDisplayName,
-  defaultUsername,
-  onSignOut,
-}: {
-  userUid: string;
-  defaultDisplayName: string;
-  defaultUsername: string;
-  onSignOut: () => Promise<void>;
-}) {
-  const [username, setUsername] = useState(defaultUsername);
-  const [displayName, setDisplayName] = useState(defaultDisplayName);
-  const [avatarColor, setAvatarColor] = useState(AVATAR_COLORS[0]);
-  const [bio, setBio] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = normalizeUsername(username);
-    if (!USERNAME_REGEX.test(clean)) {
-      setError('Username must be 3–24 characters using lowercase letters, numbers, or underscores.');
-      return;
-    }
-    if (!displayName.trim()) {
-      setError('Display name is required.');
-      return;
-    }
-    setSubmitting(true);
-    setError(null);
-    try {
-      await saveUserProfile(
-        userUid,
-        {
-          username: clean,
-          displayName: displayName.trim(),
-          avatarColor,
-          bio: bio.trim(),
-        },
-        true,
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create Vesper account.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <div className="relative z-10 mx-auto max-w-lg px-4 pt-6 pb-28">
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.26, ease: [0.16, 1, 0.3, 1] }}
-        className="rounded-2xl border border-white/[0.13] bg-[rgb(var(--vesper-surface-rgb)/0.88)] backdrop-blur-2xl p-6 shadow-2xl"
-      >
-        <div className="flex items-center gap-3 mb-4">
-          <div className="w-10 h-10 rounded-xl bg-[rgb(var(--vesper-glow-rgb)/0.18)] border border-[rgb(var(--vesper-glow-rgb)/0.35)] flex items-center justify-center shrink-0">
-            <MessageSquare className="w-5 h-5 text-[var(--vesper-accent)]" aria-hidden="true" />
-          </div>
-          <div>
-            <h1 className="font-display text-lg font-bold text-white">
-              Complete Your Vesper Account
-            </h1>
-            <p className="text-xs text-[#a5a1c0]">
-              Choose your @username before joining rooms or messaging friends.
-            </p>
-          </div>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="space-y-1.5">
-            <label htmlFor="chat-setup-username" className="block text-xs font-medium text-[#d4d0ea]">
-              Username Handle
-            </label>
-            <div className="relative">
-              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-[#8480a1]">
-                @
-              </span>
-              <input
-                id="chat-setup-username"
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value.toLowerCase())}
-                maxLength={24}
-                required
-                className="w-full h-10 pl-8 pr-3.5 rounded-xl bg-white/[0.06] border border-white/[0.14] text-sm text-white focus:outline-none focus:border-[rgb(var(--vesper-glow-rgb)/0.6)]"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor="chat-setup-name" className="block text-xs font-medium text-[#d4d0ea]">
-              Display Name
-            </label>
-            <input
-              id="chat-setup-name"
-              type="text"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              maxLength={40}
-              required
-              className="w-full h-10 px-3.5 rounded-xl bg-white/[0.06] border border-white/[0.14] text-sm text-white focus:outline-none focus:border-[rgb(var(--vesper-glow-rgb)/0.6)]"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <span className="block text-xs font-medium text-[#d4d0ea]">Badge Color</span>
-            <div className="flex items-center gap-2">
-              {AVATAR_COLORS.map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  onClick={() => setAvatarColor(hex)}
-                  aria-label={`Select color ${hex}`}
-                  className={`w-7 h-7 rounded-full transition-transform cursor-pointer ${
-                    avatarColor === hex
-                      ? 'scale-110 ring-2 ring-white ring-offset-2 ring-offset-[#171525]'
-                      : 'opacity-80 hover:opacity-100'
-                  }`}
-                  style={{ backgroundColor: hex }}
-                />
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor="chat-setup-bio" className="block text-xs font-medium text-[#d4d0ea]">
-              Status Bio (optional)
-            </label>
-            <input
-              id="chat-setup-bio"
-              type="text"
-              value={bio}
-              onChange={(e) => setBio(e.target.value)}
-              placeholder="Playing Slope..."
-              maxLength={160}
-              className="w-full h-10 px-3.5 rounded-xl bg-white/[0.06] border border-white/[0.14] text-sm text-white placeholder:text-[#7e7a9a] focus:outline-none focus:border-[rgb(var(--vesper-glow-rgb)/0.6)]"
-            />
-          </div>
-
-          {error && (
-            <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-400/25 rounded-xl px-3.5 py-2">
-              {error}
-            </p>
-          )}
-
-          <div className="flex items-center justify-between gap-3 pt-1">
-            <button
-              type="button"
-              onClick={() => void onSignOut()}
-              className="px-3.5 h-10 rounded-xl text-xs font-medium text-[#cbc7e3] hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] cursor-pointer"
-            >
-              Switch Account
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="px-5 h-10 rounded-xl bg-white text-[#141220] hover:bg-violet-100 disabled:opacity-60 text-xs font-semibold cursor-pointer"
-            >
-              {submitting ? 'Creating...' : 'Enter Vesper Chat'}
-            </button>
-          </div>
-        </form>
-      </motion.div>
-    </div>
-  );
-}
-
 function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
-  const {
-    user,
-    profile,
-    authReady,
-    profileLoading,
-    openAccountModal,
-    signOut,
-  } = useVesperAuth();
+  const { token, profile, authReady, openAccountModal } = useVesperAuth();
 
-  const [publicChannels, setPublicChannels] = useState<ChatChannel[]>([]);
-  const [dmChannels, setDmChannels] = useState<ChatChannel[]>([]);
+  const [channels, setChannels] = useState<ChatChannel[]>([]);
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
+  const [onlineUids, setOnlineUids] = useState<string[]>([]);
   const [activeChannelId, setActiveChannelId] = useState<string>('general');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [initialLoading, setInitialLoading] = useState(false);
   const [messagesLoading, setMessagesLoading] = useState(false);
 
   const [draft, setDraft] = useState('');
@@ -261,156 +61,270 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
   const [newRoomName, setNewRoomName] = useState('');
   const [newRoomDesc, setNewRoomDesc] = useState('');
   const [creatingRoom, setCreatingRoom] = useState(false);
+  const [wsConnected, setWsConnected] = useState(false);
 
-  const seededRef = useRef(false);
+  const activeChannelIdRef = useRef(activeChannelId);
+  activeChannelIdRef.current = activeChannelId;
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
-  // Subscribe to public channels, user's DMs, and member directory once signed in with profile
+  const syncFullState = useCallback(
+    async (channelOverride?: string) => {
+      if (!token) return;
+      const state = await fetchChatState(
+        token,
+        channelOverride || activeChannelIdRef.current,
+      );
+      setChannels(state.channels);
+      setProfiles(state.profiles);
+      setOnlineUids(state.onlineUids);
+      setMessages(state.messages);
+      if (state.activeChannelId && !channelOverride) {
+        setActiveChannelId((prev) =>
+          state.channels.some((c) => c.id === prev) ? prev : state.activeChannelId,
+        );
+      }
+    },
+    [token],
+  );
+
+  // Initial chat sync + WebSocket connection with automatic reconnect and serverless fallback
   useEffect(() => {
-    if (!authReady || !user || !profile) return;
+    if (!authReady || !token || !profile) {
+      setChannels([]);
+      setProfiles([]);
+      setOnlineUids([]);
+      setMessages([]);
+      setWsConnected(false);
+      return;
+    }
 
-    const pubQuery = query(
-      collection(db, 'channels'),
-      where('visibility', '==', 'public'),
-    );
-    const unsubPub = onSnapshot(
-      pubQuery,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({ ...(d.data() as ChatChannel), id: d.id }))
-          .sort((a, b) => {
-            const aIdx = DEFAULT_CHANNELS.findIndex((c) => c.id === a.id);
-            const bIdx = DEFAULT_CHANNELS.findIndex((c) => c.id === b.id);
-            if (aIdx !== -1 && bIdx !== -1) return aIdx - bIdx;
-            if (aIdx !== -1) return -1;
-            if (bIdx !== -1) return 1;
-            return getMillis(b.lastMessageAt) - getMillis(a.lastMessageAt);
-          });
-        setPublicChannels(list);
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let pingTimer: number | null = null;
+    let pollTimer: number | null = null;
+    let retryDelay = 1200;
 
-        if (!seededRef.current) {
-          seededRef.current = true;
-          const existingIds = new Set(list.map((c) => c.id));
-          void Promise.all(
-            DEFAULT_CHANNELS.filter((c) => !existingIds.has(c.id)).map(async (def) => {
-              const ref = doc(db, 'channels', def.id);
-              const existing = await getDoc(ref);
-              if (!existing.exists()) {
-                await setDoc(ref, {
-                  id: def.id,
-                  name: def.name,
-                  description: def.description,
-                  visibility: 'public',
-                  memberUids: [],
-                  createdBy: user.uid,
-                  createdAt: serverTimestamp(),
-                  lastMessageAt: serverTimestamp(),
-                  lastMessageText: `Welcome to #${def.name}`,
-                });
-              }
-            }),
-          ).catch(() => {});
+    setInitialLoading(true);
+    void syncFullState()
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setInitialLoading(false);
+      });
+
+    const stopPolling = () => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const startFallbackPolling = () => {
+      if (pollTimer !== null) return;
+      pollTimer = window.setInterval(() => {
+        if (!cancelled && !document.hidden) {
+          void syncFullState().catch(() => {});
         }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'channels'),
-    );
+      }, 3000);
+    };
 
-    const dmQuery = query(
-      collection(db, 'channels'),
-      where('memberUids', 'array-contains', user.uid),
-    );
-    const unsubDm = onSnapshot(
-      dmQuery,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({ ...(d.data() as ChatChannel), id: d.id }))
-          .filter((c) => c.visibility === 'dm')
-          .sort((a, b) => getMillis(b.lastMessageAt) - getMillis(a.lastMessageAt));
-        setDmChannels(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'channels'),
-    );
+    const connectSocket = () => {
+      if (cancelled || document.hidden) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = new WebSocket(`${proto}//${window.location.host}/ws/chat`);
+      ws = socket;
 
-    const profilesQuery = query(
-      collection(db, 'profiles'),
-      where('uid', '>=', ''),
-      limit(120),
-    );
-    const unsubProfiles = onSnapshot(
-      profilesQuery,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as UserProfile)
-          .sort((a, b) => a.displayName.localeCompare(b.displayName));
-        setProfiles(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'profiles'),
-    );
+      socket.addEventListener('open', () => {
+        socket.send(JSON.stringify({ type: 'auth', token }));
+      });
+
+      socket.addEventListener('message', (ev) => {
+        let evt: ChatSocketEvent;
+        try {
+          evt = JSON.parse(String(ev.data)) as ChatSocketEvent;
+        } catch {
+          return;
+        }
+
+        if (evt.type === 'auth:ok') {
+          setWsConnected(true);
+          stopPolling();
+          retryDelay = 1200;
+          setOnlineUids(evt.onlineUids || []);
+          void syncFullState().catch(() => {});
+          if (pingTimer !== null) window.clearInterval(pingTimer);
+          pingTimer = window.setInterval(() => {
+            if (!document.hidden && socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: 'ping' }));
+            }
+          }, 25000);
+          return;
+        }
+
+        if (evt.type === 'presence:update') {
+          setOnlineUids(evt.onlineUids);
+          return;
+        }
+
+        if (evt.type === 'profile:updated') {
+          setProfiles((prev) => {
+            const exists = prev.some((p) => p.uid === evt.profile.uid);
+            const next = exists
+              ? prev.map((p) => (p.uid === evt.profile.uid ? evt.profile : p))
+              : [...prev, evt.profile];
+            return next.sort((a, b) => a.displayName.localeCompare(b.displayName));
+          });
+          return;
+        }
+
+        if (evt.type === 'channel:created') {
+          setChannels((prev) => {
+            if (prev.some((c) => c.id === evt.channel.id)) return prev;
+            return [...prev, evt.channel];
+          });
+          return;
+        }
+
+        if (evt.type === 'message:created') {
+          setChannels((prev) => {
+            const exists = prev.some((c) => c.id === evt.channel.id);
+            if (!exists) return [...prev, evt.channel];
+            return prev.map((c) => (c.id === evt.channel.id ? evt.channel : c));
+          });
+          if (evt.message.channelId === activeChannelIdRef.current) {
+            setMessages((prev) => {
+              if (prev.some((m) => m.id === evt.message.id)) return prev;
+              return [...prev, evt.message];
+            });
+          }
+          return;
+        }
+
+        if (evt.type === 'message:deleted') {
+          if (evt.channel) {
+            setChannels((prev) =>
+              prev.map((c) => (c.id === evt.channel!.id ? evt.channel! : c)),
+            );
+          }
+          if (evt.channelId === activeChannelIdRef.current) {
+            setMessages((prev) => prev.filter((m) => m.id !== evt.messageId));
+          }
+        }
+      });
+
+      socket.addEventListener('close', () => {
+        setWsConnected(false);
+        if (pingTimer !== null) {
+          window.clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (cancelled) return;
+        startFallbackPolling();
+        reconnectTimer = window.setTimeout(() => {
+          retryDelay = Math.min(retryDelay * 1.6, 12000);
+          connectSocket();
+        }, retryDelay);
+      });
+
+      socket.addEventListener('error', () => {
+        try {
+          socket.close();
+        } catch {
+          // Ignore close error
+        }
+      });
+    };
+
+    let wsEnabled = true;
+
+    const onVisibilityChange = () => {
+      if (cancelled || document.hidden) return;
+      void syncFullState().catch(() => {});
+      if (wsEnabled && (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING)) {
+        retryDelay = 1200;
+        connectSocket();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    void (async () => {
+      try {
+        const infoResp = await fetch('/api/proxy/info');
+        const info = (await infoResp.json()) as { chatWsAvailable?: boolean };
+        if (cancelled) return;
+        if (info.chatWsAvailable === false) {
+          wsEnabled = false;
+          startFallbackPolling();
+          return;
+        }
+      } catch {
+        // Attempt WebSocket connection by default
+      }
+      connectSocket();
+    })();
 
     return () => {
-      unsubPub();
-      unsubDm();
-      unsubProfiles();
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      stopPolling();
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (pingTimer !== null) window.clearInterval(pingTimer);
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+          // Ignore
+        }
+      }
     };
-  }, [authReady, user, profile]);
+  }, [authReady, token, profile, syncFullState]);
 
-  const allChannels = useMemo(
-    () => [...publicChannels, ...dmChannels],
-    [publicChannels, dmChannels],
+  const publicChannels = useMemo(
+    () => channels.filter((c) => c.visibility === 'public'),
+    [channels],
+  );
+  const dmChannels = useMemo(
+    () =>
+      channels
+        .filter((c) => c.visibility === 'dm')
+        .sort((a, b) => b.lastMessageAt - a.lastMessageAt),
+    [channels],
   );
 
   const activeChannel = useMemo(
     () =>
-      allChannels.find((c) => c.id === activeChannelId) ||
+      channels.find((c) => c.id === activeChannelId) ||
       publicChannels[0] ||
       null,
-    [allChannels, publicChannels, activeChannelId],
+    [channels, publicChannels, activeChannelId],
   );
 
   const profilesByUid = useMemo(
     () => new Map(profiles.map((p) => [p.uid, p])),
     [profiles],
   );
+  const onlineSet = useMemo(() => new Set(onlineUids), [onlineUids]);
 
-  // Subscribe to messages of the currently selected channel
+  // Fetch messages when switching channels
   useEffect(() => {
-    if (!authReady || !user || !profile || !activeChannel) {
+    if (!token || !profile || !activeChannel?.id) {
       setMessages([]);
       return;
     }
-
+    let cancelled = false;
     setMessagesLoading(true);
-    const msgPath = `channels/${activeChannel.id}/messages`;
-    const msgQuery =
-      activeChannel.visibility === 'public'
-        ? query(
-            collection(db, 'channels', activeChannel.id, 'messages'),
-            where('channelVisibility', '==', 'public'),
-            limit(150),
-          )
-        : query(
-            collection(db, 'channels', activeChannel.id, 'messages'),
-            where('allowedUids', 'array-contains', user.uid),
-            limit(150),
-          );
-
-    const unsub = onSnapshot(
-      msgQuery,
-      (snap) => {
-        const sorted = snap.docs
-          .map((d) => ({ ...(d.data() as ChatMessage), id: d.id }))
-          .sort((a, b) => getMillis(a.createdAt) - getMillis(b.createdAt));
-        setMessages(sorted);
-        setMessagesLoading(false);
-      },
-      (err) => {
-        setMessagesLoading(false);
-        handleFirestoreError(err, OperationType.LIST, msgPath);
-      },
-    );
-
-    return unsub;
-  }, [authReady, user, profile, activeChannel?.id, activeChannel?.visibility]);
+    void fetchChannelMessages(token, activeChannel.id)
+      .then((res) => {
+        if (!cancelled) setMessages(res.messages);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setMessagesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, profile, activeChannel?.id]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: lowEnd ? 'auto' : 'smooth' });
@@ -424,7 +338,7 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
         otherProfile: null as UserProfile | null,
       };
     }
-    const otherUid = channel.memberUids.find((uid) => uid !== user?.uid);
+    const otherUid = channel.memberUids.find((uid) => uid !== profile?.uid);
     const other = otherUid ? profilesByUid.get(otherUid) || null : null;
     return {
       title: other ? other.displayName : channel.name,
@@ -434,72 +348,38 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
   };
 
   const handleOpenOrCreateDm = async (other: UserProfile) => {
-    if (!user || !profile || other.uid === user.uid) return;
-    const [u1, u2] = [user.uid, other.uid].sort();
-    const dmId = `dm_${u1}_${u2}`;
-    const existing = dmChannels.find((c) => c.id === dmId);
-    if (existing) {
-      setActiveChannelId(dmId);
-      setSidebarTab('rooms');
-      return;
-    }
+    if (!token || !profile || other.uid === profile.uid) return;
     try {
-      const ref = doc(db, 'channels', dmId);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) {
-        await setDoc(ref, {
-          id: dmId,
-          name: `${profile.displayName} & ${other.displayName}`.slice(0, 48),
-          description: 'Direct Message',
-          visibility: 'dm',
-          memberUids: [u1, u2],
-          createdBy: user.uid,
-          createdAt: serverTimestamp(),
-          lastMessageAt: serverTimestamp(),
-          lastMessageText: 'Started a direct message',
-        });
-      }
-      setActiveChannelId(dmId);
+      const { channel } = await openDirectMessageChannel(token, other.uid);
+      setChannels((prev) =>
+        prev.some((c) => c.id === channel.id) ? prev : [...prev, channel],
+      );
+      setActiveChannelId(channel.id);
       setSidebarTab('rooms');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `channels/${dmId}`);
+      setSendError(err instanceof Error ? err.message : 'Unable to open direct message.');
     }
   };
 
   const handleCreateChannel = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !profile) return;
-    const cleanName = newRoomName
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 32);
-    if (cleanName.length < 2) return;
-
+    if (!token || !profile || creatingRoom) return;
     setCreatingRoom(true);
     try {
-      const ref = doc(db, 'channels', cleanName);
-      const existing = await getDoc(ref);
-      if (!existing.exists()) {
-        await setDoc(ref, {
-          id: cleanName,
-          name: cleanName,
-          description: newRoomDesc.trim().slice(0, 140) || `Community room #${cleanName}`,
-          visibility: 'public',
-          memberUids: [],
-          createdBy: user.uid,
-          createdAt: serverTimestamp(),
-          lastMessageAt: serverTimestamp(),
-          lastMessageText: `Created #${cleanName}`,
-        });
-      }
-      setActiveChannelId(cleanName);
+      const { channel } = await createPublicChatChannel(
+        token,
+        newRoomName,
+        newRoomDesc.trim() || undefined,
+      );
+      setChannels((prev) =>
+        prev.some((c) => c.id === channel.id) ? prev : [...prev, channel],
+      );
+      setActiveChannelId(channel.id);
       setNewRoomName('');
       setNewRoomDesc('');
       setNewRoomOpen(false);
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `channels/${cleanName}`);
+      setSendError(err instanceof Error ? err.message : 'Unable to create channel.');
     } finally {
       setCreatingRoom(false);
     }
@@ -507,55 +387,43 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !profile || !activeChannel || sending) return;
+    if (!token || !profile || !activeChannel || sending) return;
     const text = draft.trim();
     if (!text) return;
 
     setSending(true);
     setSendError(null);
-    const channelPath = `channels/${activeChannel.id}`;
     try {
-      const batch = writeBatch(db);
-      const msgRef = doc(collection(db, 'channels', activeChannel.id, 'messages'));
-      batch.set(msgRef, {
-        channelId: activeChannel.id,
-        channelVisibility: activeChannel.visibility,
-        allowedUids: activeChannel.visibility === 'dm' ? activeChannel.memberUids : [],
-        authorUid: user.uid,
-        authorUsername: profile.username,
-        authorDisplayName: profile.displayName,
-        authorColor: profile.avatarColor,
-        text: text.slice(0, 800),
-        createdAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'channels', activeChannel.id), {
-        lastMessageAt: serverTimestamp(),
-        lastMessageText: text.slice(0, 140),
-      });
-      await batch.commit();
+      const { channel, message } = await sendChatMessage(token, activeChannel.id, text);
       setDraft('');
+      setChannels((prev) =>
+        prev.map((c) => (c.id === channel.id ? channel : c)),
+      );
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === message.id)) return prev;
+        return [...prev, message];
+      });
     } catch (err) {
       setSendError(err instanceof Error ? err.message : 'Unable to send message.');
-      handleFirestoreError(err, OperationType.WRITE, `${channelPath}/messages`);
     } finally {
       setSending(false);
     }
   };
 
   const handleDeleteMessage = async (msgId: string) => {
-    if (!activeChannel) return;
-    const path = `channels/${activeChannel.id}/messages/${msgId}`;
+    if (!token || !activeChannel) return;
     try {
-      await deleteDoc(doc(db, 'channels', activeChannel.id, 'messages', msgId));
+      await deleteChatMessage(token, activeChannel.id, msgId);
+      setMessages((prev) => prev.filter((m) => m.id !== msgId));
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, path);
+      setSendError(err instanceof Error ? err.message : 'Unable to delete message.');
     }
   };
 
   const filteredProfiles = useMemo(() => {
     const q = peopleQuery.trim().toLowerCase();
     return profiles
-      .filter((p) => p.uid !== user?.uid)
+      .filter((p) => p.uid !== profile?.uid)
       .filter((p) => {
         if (!q) return true;
         return (
@@ -563,9 +431,9 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
           p.username.toLowerCase().includes(q)
         );
       });
-  }, [profiles, peopleQuery, user?.uid]);
+  }, [profiles, peopleQuery, profile?.uid]);
 
-  if (!authReady || profileLoading) {
+  if (!authReady || initialLoading) {
     return (
       <div className="relative z-10 flex items-center justify-center min-h-[65vh] px-4">
         <div className="flex items-center gap-2.5 text-sm text-[#cbc7e3]">
@@ -576,8 +444,7 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
     );
   }
 
-  // Gate 1: User must sign in to an account before chatting
-  if (!user) {
+  if (!token || !profile) {
     return (
       <div className="relative z-10 flex items-center justify-center min-h-[calc(100vh-140px)] px-4 pb-28">
         <motion.div
@@ -593,7 +460,7 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
             Account Required for Chat
           </h1>
           <p className="text-xs sm:text-sm text-[#a5a1c0] leading-relaxed mb-6">
-            Make a Vesper account with your @username to join public rooms and direct-message other players in real time.
+            Make a Vesper account with a username and password to join public rooms and direct-message other players in real time.
           </p>
           <button
             type="button"
@@ -604,24 +471,6 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
           </button>
         </motion.div>
       </div>
-    );
-  }
-
-  // Gate 2: Signed-in user must have a Vesper @username profile first
-  if (!profile) {
-    const seedDisplay = (user.displayName || 'Player').trim().slice(0, 40);
-    const seedHandle = normalizeUsername(
-      user.displayName || user.email?.split('@')[0] || 'player',
-    );
-    return (
-      <InlineProfileSetup
-        userUid={user.uid}
-        defaultDisplayName={seedDisplay}
-        defaultUsername={
-          seedHandle.length >= 3 ? seedHandle : `player_${user.uid.slice(0, 4).toLowerCase()}`
-        }
-        onSignOut={signOut}
-      />
     );
   }
 
@@ -748,6 +597,8 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
                       const info = getChannelDisplay(ch);
                       const active = activeChannel?.id === ch.id;
                       const badgeColor = info.otherProfile?.avatarColor || '#a78bfa';
+                      const isOtherOnline =
+                        info.otherProfile ? onlineSet.has(info.otherProfile.uid) : false;
                       return (
                         <button
                           key={ch.id}
@@ -759,11 +610,19 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
                               : 'text-[#b8b4d4] hover:bg-white/[0.06] hover:text-white'
                           }`}
                         >
-                          <span
-                            className="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold text-[#100f1a] shrink-0"
-                            style={{ backgroundColor: badgeColor }}
-                          >
-                            {info.title.slice(0, 2).toUpperCase()}
+                          <span className="relative shrink-0">
+                            <span
+                              className="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold text-[#100f1a]"
+                              style={{ backgroundColor: badgeColor }}
+                            >
+                              {info.title.slice(0, 2).toUpperCase()}
+                            </span>
+                            {isOtherOnline && (
+                              <span
+                                className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#131120]"
+                                aria-label="Online"
+                              />
+                            )}
                           </span>
                           <div className="min-w-0 flex-1">
                             <p className="text-xs font-semibold truncate">{info.title}</p>
@@ -794,30 +653,41 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
                     No other Vesper accounts found yet.
                   </p>
                 ) : (
-                  filteredProfiles.map((member) => (
-                    <button
-                      key={member.uid}
-                      type="button"
-                      onClick={() => void handleOpenOrCreateDm(member)}
-                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-white/[0.07] text-left transition-colors cursor-pointer"
-                    >
-                      <span
-                        className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold text-[#100f1a] shrink-0"
-                        style={{ backgroundColor: member.avatarColor }}
+                  filteredProfiles.map((member) => {
+                    const isOnline = onlineSet.has(member.uid);
+                    return (
+                      <button
+                        key={member.uid}
+                        type="button"
+                        onClick={() => void handleOpenOrCreateDm(member)}
+                        className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-white/[0.07] text-left transition-colors cursor-pointer"
                       >
-                        {member.displayName.slice(0, 2).toUpperCase()}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-semibold text-white truncate">
-                          {member.displayName}
-                        </p>
-                        <p className="text-[11px] text-[#9e9bb8] truncate">
-                          @{member.username}
-                          {member.bio ? ` · ${member.bio}` : ''}
-                        </p>
-                      </div>
-                    </button>
-                  ))
+                        <span className="relative shrink-0">
+                          <span
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold text-[#100f1a]"
+                            style={{ backgroundColor: member.avatarColor }}
+                          >
+                            {member.displayName.slice(0, 2).toUpperCase()}
+                          </span>
+                          {isOnline && (
+                            <span
+                              className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#131120]"
+                              aria-label="Online"
+                            />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-white truncate">
+                            {member.displayName}
+                          </p>
+                          <p className="text-[11px] text-[#9e9bb8] truncate">
+                            @{member.username}
+                            {member.bio ? ` · ${member.bio}` : ''}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })
                 )}
               </div>
             )}
@@ -867,9 +737,17 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
                   : 'Select a room or start a direct message'}
               </p>
             </div>
-            <span className="text-xs text-[#9e9bb8] tabular-nums shrink-0">
-              {profiles.length} {profiles.length === 1 ? 'member' : 'members'}
-            </span>
+            <div className="flex items-center gap-2.5 shrink-0 text-xs text-[#9e9bb8] tabular-nums">
+              {wsConnected && (
+                <span className="inline-flex items-center gap-1 text-emerald-300/90">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                  <span>Live</span>
+                </span>
+              )}
+              <span>
+                {profiles.length} {profiles.length === 1 ? 'member' : 'members'}
+              </span>
+            </div>
           </div>
 
           {/* Messages */}
@@ -891,7 +769,7 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
               </div>
             ) : (
               messages.map((msg) => {
-                const isOwn = msg.authorUid === user.uid;
+                const isOwn = msg.authorUid === profile.uid;
                 return (
                   <div
                     key={msg.id}
@@ -978,8 +856,8 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
 
 export function ChatBrowserView(props: ChatBrowserViewProps) {
   return (
-    <FirebaseErrorBoundary fallbackTitle="Vesper Chat Connection Error">
+    <WorkspaceErrorBoundary fallbackTitle="Vesper Chat Connection Error">
       <ChatBrowserInner {...props} />
-    </FirebaseErrorBoundary>
+    </WorkspaceErrorBoundary>
   );
 }

@@ -9,6 +9,11 @@ import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
 import { GoogleGenAI } from "@google/genai";
+import {
+  chatStore,
+  ChatServiceError,
+  type ChatUserProfile,
+} from "./_chatStore.ts";
 
 const gzipAsync = promisify(zlib.gzip);
 
@@ -1303,7 +1308,8 @@ const CLEAN_SAVE_SHIM = `
 
   var syncing = false;
   function flushAllSaves(source) {
-    if (syncing) return;
+    var urgent = source === "visibility" || source === "pagehide" || source === "beforeunload" || source === "freeze" || source === "manual" || source === "lifecycle";
+    if (syncing && !urgent) return;
     syncing = true;
     var finished = false;
     var done = function () {
@@ -1373,6 +1379,9 @@ const CLEAN_SAVE_SHIM = `
   window.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "hidden") flushAllSaves("visibility");
   });
+  document.addEventListener("freeze", function () {
+    flushAllSaves("freeze");
+  });
   window.addEventListener("pagehide", function () {
     flushAllSaves("pagehide");
   });
@@ -1386,7 +1395,7 @@ const CLEAN_SAVE_SHIM = `
   window.addEventListener("message", function (event) {
     if (event.origin !== window.location.origin) return;
     if (event.data && event.data.type === "vesper-flush-save") {
-      flushAllSaves("manual");
+      flushAllSaves(event.data.source || "manual");
     }
   });
 })();
@@ -2427,8 +2436,189 @@ export function createApp() {
       epoxyTls: true,
       wispAvailable: !IS_VERCEL,
       wispPath: "/wisp/",
+      chatWsAvailable: !IS_VERCEL,
+      chatWsPath: "/ws/chat",
     });
   });
+
+  // 1a. Custom Vesper Accounts & Chat API (No Firebase required)
+  const extractBearerToken = (req: Request): string => {
+    const authHeader = String(req.headers.authorization || "").trim();
+    if (!authHeader.toLowerCase().startsWith("bearer ")) return "";
+    return authHeader.slice(7).trim();
+  };
+
+  const requireChatAuth = (req: Request, res: Response): ChatUserProfile | null => {
+    const token = extractBearerToken(req);
+    const user = chatStore.verifyToken(token);
+    if (!user) {
+      res.status(401).json({ error: "Sign in to your Vesper account to continue." });
+      return null;
+    }
+    return user;
+  };
+
+  const handleChatError = (res: Response, error: unknown) => {
+    if (error instanceof ChatServiceError) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    const message = error instanceof Error ? error.message : "Chat request failed";
+    return res.status(500).json({ error: message });
+  };
+
+  app.post("/api/auth/signup", async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as {
+        username?: string;
+        password?: string;
+        displayName?: string;
+        avatarColor?: string;
+        bio?: string;
+      };
+      const result = await chatStore.signup({
+        username: String(body.username || ""),
+        password: String(body.password || ""),
+        displayName: typeof body.displayName === "string" ? body.displayName : undefined,
+        avatarColor: typeof body.avatarColor === "string" ? body.avatarColor : undefined,
+        bio: typeof body.bio === "string" ? body.bio : undefined,
+      });
+      return res.status(201).json(result);
+    } catch (error) {
+      return handleChatError(res, error);
+    }
+  });
+
+  app.post("/api/auth/signin", async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as { username?: string; password?: string };
+      const rateKey = String(req.ip || req.headers["x-forwarded-for"] || "client")
+        .split(",")[0]
+        .trim();
+      const result = await chatStore.signin({
+        username: String(body.username || ""),
+        password: String(body.password || ""),
+        rateKey,
+      });
+      return res.json(result);
+    } catch (error) {
+      return handleChatError(res, error);
+    }
+  });
+
+  app.get("/api/auth/me", (req: Request, res: Response) => {
+    const user = requireChatAuth(req, res);
+    if (!user) return;
+    return res.json({ profile: user });
+  });
+
+  app.post("/api/auth/profile", (req: Request, res: Response) => {
+    const user = requireChatAuth(req, res);
+    if (!user) return;
+    try {
+      const body = (req.body || {}) as {
+        displayName?: string;
+        avatarColor?: string;
+        bio?: string;
+      };
+      const profile = chatStore.updateProfile(user.uid, {
+        displayName: typeof body.displayName === "string" ? body.displayName : undefined,
+        avatarColor: typeof body.avatarColor === "string" ? body.avatarColor : undefined,
+        bio: typeof body.bio === "string" ? body.bio : undefined,
+      });
+      return res.json({ profile });
+    } catch (error) {
+      return handleChatError(res, error);
+    }
+  });
+
+  app.post("/api/auth/signout", (req: Request, res: Response) => {
+    const token = extractBearerToken(req);
+    chatStore.revokeToken(token);
+    return res.json({ ok: true });
+  });
+
+  app.get("/api/chat/state", (req: Request, res: Response) => {
+    const user = requireChatAuth(req, res);
+    if (!user) return;
+    try {
+      const channelId =
+        typeof req.query.channelId === "string" ? req.query.channelId.trim() : undefined;
+      return res.json(chatStore.getFullStateForUser(user.uid, channelId));
+    } catch (error) {
+      return handleChatError(res, error);
+    }
+  });
+
+  app.get("/api/chat/channels/:channelId/messages", (req: Request, res: Response) => {
+    const user = requireChatAuth(req, res);
+    if (!user) return;
+    try {
+      const channelId = String(req.params.channelId || "").trim();
+      const messages = chatStore.getMessagesForChannel(channelId, user.uid);
+      return res.json({ channelId, messages });
+    } catch (error) {
+      return handleChatError(res, error);
+    }
+  });
+
+  app.post("/api/chat/channels", (req: Request, res: Response) => {
+    const user = requireChatAuth(req, res);
+    if (!user) return;
+    try {
+      const body = (req.body || {}) as { name?: string; description?: string };
+      const channel = chatStore.createPublicChannel(user.uid, {
+        name: String(body.name || ""),
+        description: typeof body.description === "string" ? body.description : undefined,
+      });
+      return res.status(201).json({ channel });
+    } catch (error) {
+      return handleChatError(res, error);
+    }
+  });
+
+  app.post("/api/chat/dm", (req: Request, res: Response) => {
+    const user = requireChatAuth(req, res);
+    if (!user) return;
+    try {
+      const body = (req.body || {}) as { targetUid?: string };
+      const channel = chatStore.openOrCreateDm(user.uid, String(body.targetUid || ""));
+      return res.json({ channel });
+    } catch (error) {
+      return handleChatError(res, error);
+    }
+  });
+
+  app.post("/api/chat/channels/:channelId/messages", (req: Request, res: Response) => {
+    const user = requireChatAuth(req, res);
+    if (!user) return;
+    try {
+      const channelId = String(req.params.channelId || "").trim();
+      const body = (req.body || {}) as { text?: string };
+      const result = chatStore.sendMessage(user.uid, channelId, String(body.text || ""));
+      return res.status(201).json(result);
+    } catch (error) {
+      return handleChatError(res, error);
+    }
+  });
+
+  app.delete(
+    "/api/chat/channels/:channelId/messages/:messageId",
+    (req: Request, res: Response) => {
+      const user = requireChatAuth(req, res);
+      if (!user) return;
+      try {
+        const channelId = String(req.params.channelId || "").trim();
+        const messageId = String(req.params.messageId || "").trim();
+        const deleted = chatStore.deleteMessage(user.uid, channelId, messageId);
+        if (!deleted) {
+          return res.status(404).json({ error: "Message not found" });
+        }
+        return res.json({ deleted: true, channelId, messageId });
+      } catch (error) {
+        return handleChatError(res, error);
+      }
+    },
+  );
 
   app.options("/api/proxy", (req: Request, res: Response) => {
     const reqHeaders = String(req.headers["access-control-request-headers"] || "*");

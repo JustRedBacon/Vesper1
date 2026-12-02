@@ -3,33 +3,23 @@ import React, {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useState,
   type ErrorInfo,
   type ReactNode,
 } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
 import {
-  auth,
-  db,
-  ensurePrivateAccountRecord,
-  formatFirebaseAuthError,
-  handleFirestoreError,
-  OperationType,
-  signInWithUsernamePassword,
-  signOutAccount,
-  signUpWithUsernamePassword,
-  type FormattedAuthError,
+  signInVesperAccount,
+  signOutVesperAccount,
+  signUpVesperAccount,
+  updateVesperProfile,
   type UserProfile,
-} from './firebase';
+} from './chatClient';
 
 interface AuthContextValue {
-  user: User | null;
+  token: string | null;
   profile: UserProfile | null;
   authReady: boolean;
-  profileLoading: boolean;
-  authError: FormattedAuthError | null;
+  authError: string | null;
   clearAuthError: () => void;
   accountModalOpen: boolean;
   openAccountModal: () => void;
@@ -42,23 +32,28 @@ interface AuthContextValue {
     avatarColor?: string;
     bio?: string;
   }) => Promise<void>;
+  saveProfile: (input: {
+    displayName: string;
+    avatarColor: string;
+    bio: string;
+  }) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-export class FirebaseErrorBoundary extends Component<
+export class WorkspaceErrorBoundary extends Component<
   { children: ReactNode; fallbackTitle?: string },
   { hasError: boolean; message: string }
 > {
   state = { hasError: false, message: '' };
 
   static getDerivedStateFromError(error: Error) {
-    return { hasError: true, message: error.message || 'Database request failed' };
+    return { hasError: true, message: error.message || 'Workspace request failed' };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('Vesper Firebase ErrorBoundary:', error, info);
+    console.error('Vesper ErrorBoundary:', error, info);
   }
 
   render() {
@@ -66,7 +61,7 @@ export class FirebaseErrorBoundary extends Component<
       return (
         <div className="rounded-2xl border border-rose-400/30 bg-[rgb(var(--vesper-surface-rgb)/0.88)] p-6 text-center max-w-md mx-auto my-8">
           <h2 className="font-display text-base font-semibold text-white mb-1">
-            {this.props.fallbackTitle || 'Unable to sync account data'}
+            {this.props.fallbackTitle || 'Something went wrong'}
           </h2>
           <p className="text-xs text-[#cbc7e3] mb-4 break-words">
             {this.state.message}
@@ -86,59 +81,21 @@ export class FirebaseErrorBoundary extends Component<
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  // Keep session Bearer token strictly in memory (never in localStorage or sessionStorage)
+  const [token, setToken] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [profileLoading, setProfileLoading] = useState(false);
-  const [authError, setAuthError] = useState<FormattedAuthError | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
-
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (nextUser) {
-        setAuthError(null);
-      } else {
-        setProfile(null);
-        setProfileLoading(false);
-      }
-    });
-    return unsub;
-  }, []);
-
-  useEffect(() => {
-    if (!authReady || !user) return;
-    setProfileLoading(true);
-    void ensurePrivateAccountRecord(user).catch(() => {});
-
-    const profilePath = `profiles/${user.uid}`;
-    const unsub = onSnapshot(
-      doc(db, 'profiles', user.uid),
-      (snap) => {
-        if (snap.exists()) {
-          setProfile(snap.data() as UserProfile);
-        } else {
-          setProfile(null);
-        }
-        setProfileLoading(false);
-      },
-      (err) => {
-        setProfileLoading(false);
-        handleFirestoreError(err, OperationType.GET, profilePath);
-      },
-    );
-
-    return unsub;
-  }, [authReady, user]);
 
   const signInWithPassword = useCallback(async (username: string, password: string) => {
     setAuthError(null);
     try {
-      await signInWithUsernamePassword(username, password);
+      const res = await signInVesperAccount(username, password);
+      setToken(res.token);
+      setProfile(res.profile);
     } catch (err) {
-      const formatted = formatFirebaseAuthError(err);
-      setAuthError(formatted);
+      const msg = err instanceof Error ? err.message : 'Unable to sign in.';
+      setAuthError(msg);
       throw err;
     }
   }, []);
@@ -153,21 +110,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }) => {
       setAuthError(null);
       try {
-        await signUpWithUsernamePassword(input);
+        const res = await signUpVesperAccount(input);
+        setToken(res.token);
+        setProfile(res.profile);
       } catch (err) {
-        const formatted = formatFirebaseAuthError(err);
-        setAuthError(formatted);
+        const msg = err instanceof Error ? err.message : 'Unable to create account.';
+        setAuthError(msg);
         throw err;
       }
     },
     [],
   );
 
+  const saveProfile = useCallback(
+    async (input: { displayName: string; avatarColor: string; bio: string }) => {
+      if (!token) {
+        throw new Error('Sign in required.');
+      }
+      const res = await updateVesperProfile(token, input);
+      setProfile(res.profile);
+    },
+    [token],
+  );
+
   const signOut = useCallback(async () => {
-    await signOutAccount();
+    const curToken = token;
+    setToken(null);
     setProfile(null);
     setAuthError(null);
-  }, []);
+    await signOutVesperAccount(curToken);
+  }, [token]);
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
   const openAccountModal = useCallback(() => setAccountModalOpen(true), []);
@@ -176,10 +148,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return (
     <AuthContext.Provider
       value={{
-        user,
+        token,
         profile,
-        authReady,
-        profileLoading,
+        authReady: true,
         authError,
         clearAuthError,
         accountModalOpen,
@@ -187,6 +158,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         closeAccountModal,
         signInWithPassword,
         createAccount,
+        saveProfile,
         signOut,
       }}
     >

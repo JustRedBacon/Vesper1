@@ -80,10 +80,26 @@ const CHAT_DATA_FILE = path.join(CACHE_DIR, "vesper-chat.json");
 const MAX_MESSAGES_PER_CHANNEL = 200;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
-    ? process.env.SESSION_SECRET.trim()
-    : crypto.randomBytes(32).toString("hex");
+const getOrInitSessionSecret = (): string => {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
+    return process.env.SESSION_SECRET.trim();
+  }
+  const secretKeyFile = path.join(CACHE_DIR, "vesper-secret.key");
+  try {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    if (fs.existsSync(secretKeyFile)) {
+      const saved = fs.readFileSync(secretKeyFile, "utf8").trim();
+      if (saved.length >= 16) return saved;
+    }
+    const fresh = crypto.randomBytes(32).toString("hex");
+    fs.writeFileSync(secretKeyFile, fresh, "utf8");
+    return fresh;
+  } catch {
+    return crypto.randomBytes(32).toString("hex");
+  }
+};
+
+const SESSION_SECRET = getOrInitSessionSecret();
 
 const scryptAsync = (password: string, salt: string): Promise<Buffer> =>
   new Promise((resolve, reject) => {

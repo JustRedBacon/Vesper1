@@ -129,6 +129,15 @@ export function MusicBrowserView({
 
   const likedIds = useMemo(() => new Set(likedSongs.map((t) => t.id)), [likedSongs]);
 
+  const getProxiedCover = useCallback((url?: string): string => {
+    if (!url || typeof url !== "string") return "";
+    const clean = url.trim();
+    if (!clean || clean.startsWith("data:") || clean.startsWith("blob:") || clean.startsWith("/api/music/cover")) {
+      return clean;
+    }
+    return `/api/music/cover?url=${encodeURIComponent(clean)}`;
+  }, []);
+
   const loadHome = useCallback(async () => {
     setHomeLoading(true);
     setError(null);
@@ -380,7 +389,7 @@ export function MusicBrowserView({
               <div className="w-10 h-10 rounded bg-white/[0.08] overflow-hidden shrink-0 flex items-center justify-center">
                 {track.cover && !coverBroken ? (
                   <img
-                    src={track.cover}
+                    src={getProxiedCover(track.cover)}
                     alt=""
                     loading="lazy"
                     decoding="async"
@@ -706,11 +715,14 @@ export function MusicBrowserView({
                             <div className="relative aspect-square rounded-md overflow-hidden bg-white/[0.06] mb-3 shadow-lg">
                               {album.cover ? (
                                 <img
-                                  src={album.cover}
+                                  src={getProxiedCover(album.cover)}
                                   alt={album.title}
                                   loading="lazy"
                                   decoding="async"
                                   referrerPolicy="no-referrer"
+                                  onError={(e) => {
+                                    (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                  }}
                                   className="w-full h-full object-cover"
                                 />
                               ) : (
@@ -783,10 +795,13 @@ export function MusicBrowserView({
                               <div className="w-24 h-24 rounded-lg overflow-hidden bg-white/[0.08] mb-4 shadow-xl">
                                 {searchTracks[0].cover ? (
                                   <img
-                                    src={searchTracks[0].cover}
+                                    src={getProxiedCover(searchTracks[0].cover)}
                                     alt={searchTracks[0].title}
                                     decoding="async"
                                     referrerPolicy="no-referrer"
+                                    onError={(e) => {
+                                      (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                    }}
                                     className="w-full h-full object-cover"
                                   />
                                 ) : (
@@ -832,11 +847,14 @@ export function MusicBrowserView({
                                 <div className="relative aspect-square rounded-md overflow-hidden bg-white/[0.06] mb-3 shadow-lg">
                                   {album.cover ? (
                                     <img
-                                      src={album.cover}
+                                      src={getProxiedCover(album.cover)}
                                       alt={album.title}
                                       loading="lazy"
                                       decoding="async"
                                       referrerPolicy="no-referrer"
+                                      onError={(e) => {
+                                        (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                      }}
                                       className="w-full h-full object-cover"
                                     />
                                   ) : (
@@ -954,10 +972,13 @@ export function MusicBrowserView({
                     <div className="w-32 h-32 sm:w-40 sm:h-40 rounded-lg overflow-hidden shadow-2xl bg-white/[0.08] shrink-0">
                       {activeAlbum.cover ? (
                         <img
-                          src={activeAlbum.cover}
+                          src={getProxiedCover(activeAlbum.cover)}
                           alt={activeAlbum.title}
                           decoding="async"
                           referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).style.display = 'none';
+                          }}
                           className="w-full h-full object-cover"
                         />
                       ) : (
@@ -1070,15 +1091,18 @@ export function MusicBrowserView({
                             active ? 'bg-white/[0.1]' : 'hover:bg-white/[0.06]'
                           }`}
                         >
-                          <div className="w-9 h-9 rounded bg-white/[0.08] overflow-hidden shrink-0">
+                          <div className="w-9 h-9 rounded bg-white/[0.08] overflow-hidden shrink-0 flex items-center justify-center">
                             {t.cover && (
                               <img
-                                src={t.cover}
+                                src={getProxiedCover(t.cover)}
                                 alt=""
                                 loading="lazy"
                                 decoding="async"
                                 referrerPolicy="no-referrer"
                                 className="w-full h-full object-cover"
+                                onError={(e) => {
+                                  (e.target as HTMLElement).style.display = 'none';
+                                }}
                               />
                             )}
                           </div>
@@ -1157,10 +1181,13 @@ export function MusicBrowserView({
                 <div className="w-12 h-12 rounded-md overflow-hidden bg-white/[0.08] shrink-0 flex items-center justify-center">
                   {currentTrack.cover && !failedCovers[currentTrack.id] ? (
                     <img
-                      src={currentTrack.cover}
+                      src={getProxiedCover(currentTrack.cover)}
                       alt=""
                       decoding="async"
                       referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedCovers((prev) => ({ ...prev, [currentTrack.id]: true }))
+                      }
                       className="w-full h-full object-cover"
                     />
                   ) : (

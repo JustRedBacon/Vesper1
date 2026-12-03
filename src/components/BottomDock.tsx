@@ -11,6 +11,7 @@ import {
   Settings,
   Shuffle,
   Star,
+  Wrench,
   Youtube,
 } from 'lucide-react';
 
@@ -24,7 +25,8 @@ export type DockSection =
   | 'proxy'
   | 'favorites'
   | 'recent'
-  | 'settings';
+  | 'settings'
+  | 'bugfixes';
 
 interface BottomDockProps {
   activeSection: DockSection;
@@ -88,6 +90,11 @@ export function BottomDock({
       id: 'settings',
       label: 'Settings',
       icon: <Settings className="w-4 h-4 shrink-0" aria-hidden="true" />,
+    },
+    {
+      id: 'bugfixes',
+      label: 'Bug Fixes',
+      icon: <Wrench className="w-4 h-4 shrink-0 text-amber-300" aria-hidden="true" />,
     },
   ];
 

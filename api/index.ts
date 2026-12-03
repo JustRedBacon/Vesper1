@@ -334,7 +334,7 @@ function rewriteLocationAssignments(code: string): string {
 
       if (
         lastNonWs !== "." &&
-        (isLocHost || (ident === "location" && !hasLocalLocationShadow))
+        (isLocHost || ident === "location" || (ident === "location" && !hasLocalLocationShadow))
       ) {
         const rest = code.slice(j, j + 96);
         let matchLen = 0;
@@ -342,36 +342,42 @@ function rewriteLocationAssignments(code: string): string {
         let nextCanStartRegex = false;
         const prefixRe = isLocHost ? /^\s*(?:\?\.)?\s*\.\s*location\b|^\s*\?\.\s*location\b/ : /^/;
         const pMatch = rest.match(prefixRe);
-        if (pMatch) {
-          const afterLoc = rest.slice(pMatch[0].length);
+        if (pMatch || ident === "location") {
+          const afterLoc = rest.slice(pMatch ? pMatch[0].length : 0);
           const mHref = afterLoc.match(/^\s*\.\s*href\b/);
-          const mAssignDir = isLocHost ? /^\s*=(?![=>])/.test(afterLoc) : false;
+          const mAssignDir = isLocHost || ident === "location" ? /^\s*=(?![=>])/.test(afterLoc) : false;
           const mCall = afterLoc.match(
             /^\s*(?:\?\.)?\s*\.\s*(assign|replace)\s*\(|^\s*\?\.\s*(assign|replace)\s*\(/,
           );
           const mProp = afterLoc.match(
             /^\s*(?:\?\.)?\s*\.\s*(href|host|hostname|pathname|search|origin|protocol|port|hash|toString|reload)\b|^\s*\?\.\s*(href|host|hostname|pathname|search|origin|protocol|port|hash|toString|reload)\b/,
           );
-          if (mAssignDir) {
-            matchLen = pMatch[0].length;
+          if (mAssignDir && ident === "location") {
+            matchLen = 0;
+            replacement = "window.__vesperHref";
+          } else if (mAssignDir) {
+            matchLen = pMatch ? pMatch[0].length : 0;
             replacement = "window.__vesperHref";
           } else if (mHref && /^\s*=(?![=>])/.test(afterLoc.slice(mHref[0].length))) {
-            matchLen = pMatch[0].length + mHref[0].length;
+            matchLen = (pMatch ? pMatch[0].length : 0) + mHref[0].length;
             replacement = "window.__vesperHref";
           } else if (mCall) {
-            matchLen = pMatch[0].length + mCall[0].length;
+            matchLen = (pMatch ? pMatch[0].length : 0) + mCall[0].length;
             replacement = "window.__vesperGo(";
             nextCanStartRegex = true;
           } else if (mProp) {
             const propName = mProp[1] || mProp[2];
             const afterProp = afterLoc.slice(mProp[0].length);
             const isWrite = /^\s*=(?![=>])/.test(afterProp);
-            if (!isWrite || (isLocHost && (propName === "hash" || propName === "search" || propName === "pathname"))) {
-              matchLen = pMatch[0].length + mProp[0].length;
+            if (!isWrite || (propName === "hash" || propName === "search" || propName === "pathname")) {
+              matchLen = (pMatch ? pMatch[0].length : 0) + mProp[0].length;
               replacement = `window.__vesperLoc.${propName}`;
             }
           } else if (isLocHost) {
-            matchLen = pMatch[0].length;
+            matchLen = pMatch ? pMatch[0].length : 0;
+            replacement = "window.__vesperLoc";
+          } else if (ident === "location") {
+            matchLen = 0;
             replacement = "window.__vesperLoc";
           }
         }
@@ -3059,6 +3065,40 @@ export function createApp() {
     const ok = await streamUpstream(targetStreamUrl, req, res, fallbackMime);
     if (!ok && !res.headersSent) {
       return res.status(502).json({ error: "Unable to stream track audio" });
+    }
+  });
+
+  app.get("/api/music/cover", async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
+    if (!rawUrl) {
+      return res.status(400).json({ error: "Missing cover URL" });
+    }
+    try {
+      const parsed = await validateProxyUrl(rawUrl);
+      if (
+        parsed.protocol !== "https:" ||
+        (!parsed.hostname.includes("dzcdn.net") &&
+          !parsed.hostname.includes("audius.co") &&
+          !parsed.hostname.includes("apple.com") &&
+          !parsed.hostname.includes("mzstatic.com"))
+      ) {
+        return res.status(403).json({ error: "Cover domain not allowed" });
+      }
+      const upstream = await fetch(parsed.href, {
+        headers: { "user-agent": "VesperMusic/2.0" },
+      });
+      if (!upstream.ok) {
+        return res.status(502).json({ error: "Cover unavailable" });
+      }
+      const ct = upstream.headers.get("content-type") || "image/jpeg";
+      res.setHeader("Content-Type", ct);
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      if (!upstream.body) return res.end();
+      await pipeline(Readable.fromWeb(upstream.body as any), res);
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).json({ error: "Cover proxy failed" });
+      }
     }
   });
 

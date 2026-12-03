@@ -3,6 +3,7 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useState,
   type ErrorInfo,
   type ReactNode,
@@ -81,11 +82,59 @@ export class WorkspaceErrorBoundary extends Component<
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  // Keep session Bearer token strictly in memory (never in localStorage or sessionStorage)
-  const [token, setToken] = useState<string | null>(null);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [token, setToken] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('vesper:auth_token') || null;
+    } catch {
+      return null;
+    }
+  });
+  const [profile, setProfile] = useState<UserProfile | null>(() => {
+    try {
+      const raw = localStorage.getItem('vesper:auth_profile');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    async function checkAuth() {
+      if (!token) {
+        if (active) setAuthReady(true);
+        return;
+      }
+      try {
+        const resp = await fetch('/api/auth/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (active && data.profile) {
+            setProfile(data.profile);
+            localStorage.setItem('vesper:auth_profile', JSON.stringify(data.profile));
+          }
+        } else {
+          setToken(null);
+          setProfile(null);
+          localStorage.removeItem('vesper:auth_token');
+          localStorage.removeItem('vesper:auth_profile');
+        }
+      } catch {
+        // Keep cached profile on offline
+      } finally {
+        if (active) setAuthReady(true);
+      }
+    }
+    checkAuth();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const signInWithPassword = useCallback(async (username: string, password: string) => {
     setAuthError(null);
@@ -93,6 +142,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const res = await signInVesperAccount(username, password);
       setToken(res.token);
       setProfile(res.profile);
+      try {
+        localStorage.setItem('vesper:auth_token', res.token);
+        localStorage.setItem('vesper:auth_profile', JSON.stringify(res.profile));
+      } catch {}
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to sign in.';
       setAuthError(msg);
@@ -113,6 +166,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const res = await signUpVesperAccount(input);
         setToken(res.token);
         setProfile(res.profile);
+        try {
+          localStorage.setItem('vesper:auth_token', res.token);
+          localStorage.setItem('vesper:auth_profile', JSON.stringify(res.profile));
+        } catch {}
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to create account.';
         setAuthError(msg);
@@ -129,6 +186,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       const res = await updateVesperProfile(token, input);
       setProfile(res.profile);
+      try {
+        localStorage.setItem('vesper:auth_profile', JSON.stringify(res.profile));
+      } catch {}
     },
     [token],
   );
@@ -138,6 +198,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(null);
     setProfile(null);
     setAuthError(null);
+    try {
+      localStorage.removeItem('vesper:auth_token');
+      localStorage.removeItem('vesper:auth_profile');
+    } catch {}
     await signOutVesperAccount(curToken);
   }, [token]);
 
@@ -150,7 +214,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       value={{
         token,
         profile,
-        authReady: true,
+        authReady,
         authError,
         clearAuthError,
         accountModalOpen,

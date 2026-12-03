@@ -14,6 +14,7 @@ import {
   Sparkles,
   Star,
   UserCircle2,
+  Wrench,
   X,
   Youtube,
 } from 'lucide-react';
@@ -33,6 +34,7 @@ export interface WorkspaceTab {
     | 'favorites'
     | 'recent'
     | 'settings'
+    | 'bugfixes'
     | 'game';
   gameSlug?: string;
   gameImage?: string;
@@ -101,6 +103,8 @@ export function TopTabBar({
         return <Clock className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
       case 'settings':
         return <Settings className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
+      case 'bugfixes':
+        return <Wrench className="w-3.5 h-3.5 shrink-0 text-amber-300/90" aria-hidden="true" />;
       default:
         return <Gamepad2 className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
     }

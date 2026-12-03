@@ -14,6 +14,7 @@ import { MusicBrowserView } from './components/MusicBrowserView';
 import { AIBrowserView } from './components/AIBrowserView';
 import { ChatBrowserView } from './components/ChatBrowserView';
 import { SettingsView } from './components/SettingsView';
+import { BugFixesView } from './components/BugFixesView';
 import { WelcomeModal } from './components/WelcomeModal';
 import { AccountModal } from './components/AccountModal';
 import { UpdateLogsModal } from './components/UpdateLogsModal';
@@ -71,6 +72,7 @@ const VALID_TAB_KINDS = new Set<WorkspaceTab['kind']>([
   'chat',
   'proxy',
   'settings',
+  'bugfixes',
   'game',
 ]);
 
@@ -250,6 +252,22 @@ function VesperWorkspace() {
   useEffect(() => {
     applyTabCloak(cloakSettings);
   }, [cloakSettings]);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      fetch('/api/auth/me', { method: 'GET' }).catch(() => {});
+    }, 180000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetch('/api/auth/me', { method: 'GET' }).catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
 
   const updateCloak = useCallback((next: CloakSettings) => {
     setCloakSettings(next);
@@ -633,6 +651,7 @@ function VesperWorkspace() {
         favorites: 'Favorites',
         recent: 'History',
         settings: 'Settings',
+        bugfixes: 'Bug Fixes',
       };
       if (section === 'games') {
         setCatalogSearchSeed(searchSeed);
@@ -809,7 +828,8 @@ function VesperWorkspace() {
     activeTab?.kind === 'proxy' ||
     activeTab?.kind === 'favorites' ||
     activeTab?.kind === 'recent' ||
-    activeTab?.kind === 'settings'
+    activeTab?.kind === 'settings' ||
+    activeTab?.kind === 'bugfixes'
       ? activeTab.kind
       : 'home';
 
@@ -971,6 +991,21 @@ function VesperWorkspace() {
                     setPinnedSlugs(DEFAULT_PINS);
                     writeStringArray(PINS_KEY, DEFAULT_PINS);
                   }}
+                />
+              </motion.div>
+            )}
+
+            {activeTab?.kind === 'bugfixes' && (
+              <motion.div
+                key="stage-bugfixes"
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              >
+                <BugFixesView
+                  onOpenGames={() => openSectionTab('games')}
+                  onOpenProxy={() => openProxyTab()}
                 />
               </motion.div>
             )}

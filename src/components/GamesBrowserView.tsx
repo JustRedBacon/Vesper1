@@ -93,7 +93,7 @@ export function GamesBrowserView({
     }
     const recentFirst = games.find((g) => recentOrderMap.get(g.slug) === 0 && !g.isExternal);
     if (recentFirst) return { game: recentFirst, isResume: true };
-    const topFeatured = games.find((g) => g.featured && !g.isExternal);
+    const topFeatured = games.find((g) => g.featured && !g.isExternal && !g.proxyUrl);
     return topFeatured ? { game: topFeatured, isResume: false } : null;
   }, [games, mode, activeCategory, searchQuery, recentOrderMap]);
 
@@ -449,7 +449,7 @@ export function GamesBrowserView({
                       <p className="text-xs text-[#9e9bb8] truncate">
                         {game.author}
                         <span aria-hidden="true"> · </span>
-                        {game.category}
+                        {game.proxyUrl ? 'Launches in Proxy' : game.category}
                         {isRecent && mode === 'games' && (
                           <>
                             <span aria-hidden="true"> · </span>

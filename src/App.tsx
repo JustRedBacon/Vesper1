@@ -397,6 +397,16 @@ function VesperWorkspace() {
     if (!slug) return;
     const match = games.find((g) => g.slug === slug);
     if (!match) return;
+    if (match.proxyUrl) {
+      const id = `proxy-${match.slug}`;
+      setTabs((prev) =>
+        prev.some((t) => t.id === id)
+          ? prev
+          : [...prev, { id, title: match.name, kind: 'proxy', proxyUrl: match.proxyUrl }],
+      );
+      setActiveTabId(id);
+      return;
+    }
     const tabId = `game-${match.slug}`;
     setTabs((prev) =>
       prev.some((t) => t.id === tabId)
@@ -463,34 +473,8 @@ function VesperWorkspace() {
     });
   }, []);
 
-  const launchGameTab = useCallback((game: GameItem) => {
-    const tabId = `game-${game.slug}`;
-    setTabs((prev) => {
-      if (prev.some((t) => t.id === tabId)) return prev;
-      return [
-        ...prev,
-        {
-          id: tabId,
-          title: game.name,
-          kind: 'game',
-          gameSlug: game.slug,
-          gameImage: game.image,
-        },
-      ];
-    });
-    setActiveTabId(tabId);
-
-    setRecentSlugs((prev) => {
-      const next = [game.slug, ...prev.filter((s) => s !== game.slug)].slice(0, 36);
-      writeStringArray(RECENT_KEY, next);
-      return next;
-    });
-
-    fetch(`/api/games/${encodeURIComponent(game.slug)}/play`, { method: 'POST' }).catch(() => {});
-  }, []);
-
   const openProxyTab = useCallback(
-    (rawInput?: string) => {
+    (rawInput?: string, preferredTitle?: string) => {
       const trimmed = (rawInput || '').trim();
       const targetUrl = trimmed
         ? resolveInputToUrl(trimmed, proxySettings.searchEngine)
@@ -502,11 +486,22 @@ function VesperWorkspace() {
           setActiveTabId(emptyProxy.id);
           return;
         }
+      } else if (preferredTitle) {
+        const matchingProxy = tabs.find(
+          (t) =>
+            t.kind === 'proxy' &&
+            t.proxyUrl &&
+            t.proxyUrl.replace(/\/+$/, '') === targetUrl.replace(/\/+$/, ''),
+        );
+        if (matchingProxy) {
+          setActiveTabId(matchingProxy.id);
+          return;
+        }
       }
 
       const id = `proxy-${Date.now()}`;
-      let title = 'Proxy';
-      if (targetUrl) {
+      let title = preferredTitle || 'Proxy';
+      if (!preferredTitle && targetUrl) {
         try {
           title = new URL(targetUrl).hostname.replace(/^www\./, '') || 'Proxy';
         } catch {
@@ -521,6 +516,40 @@ function VesperWorkspace() {
       setActiveTabId(id);
     },
     [proxySettings.searchEngine, tabs],
+  );
+
+  const launchGameTab = useCallback(
+    (game: GameItem) => {
+      setRecentSlugs((prev) => {
+        const next = [game.slug, ...prev.filter((s) => s !== game.slug)].slice(0, 36);
+        writeStringArray(RECENT_KEY, next);
+        return next;
+      });
+
+      fetch(`/api/games/${encodeURIComponent(game.slug)}/play`, { method: 'POST' }).catch(() => {});
+
+      if (game.proxyUrl) {
+        openProxyTab(game.proxyUrl, game.name);
+        return;
+      }
+
+      const tabId = `game-${game.slug}`;
+      setTabs((prev) => {
+        if (prev.some((t) => t.id === tabId)) return prev;
+        return [
+          ...prev,
+          {
+            id: tabId,
+            title: game.name,
+            kind: 'game',
+            gameSlug: game.slug,
+            gameImage: game.image,
+          },
+        ];
+      });
+      setActiveTabId(tabId);
+    },
+    [openProxyTab],
   );
 
   const openYouTubeTab = useCallback((seed = '') => {
@@ -658,7 +687,7 @@ function VesperWorkspace() {
 
   const playRandomGame = useCallback(() => {
     if (games.length === 0) return;
-    const hosted = games.filter((g) => !g.isExternal);
+    const hosted = games.filter((g) => !g.isExternal && !g.proxyUrl);
     const pool = hosted.length > 0 ? hosted : games;
     const pick = pool[Math.floor(Math.random() * pool.length)];
     if (pick) launchGameTab(pick);

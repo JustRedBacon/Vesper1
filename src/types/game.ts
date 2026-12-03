@@ -16,6 +16,7 @@ export interface GameItem {
   image: string;
   preview?: string;
   playUrl: string;
+  proxyUrl?: string;
   folder: string;
   featured: boolean;
   isExternal: boolean;

@@ -50,6 +50,7 @@ interface NormalizedGame {
   image: string;
   preview?: string;
   playUrl: string;
+  proxyUrl?: string;
   folder: string;
   featured: boolean;
   isExternal: boolean;
@@ -58,6 +59,7 @@ interface NormalizedGame {
 }
 
 const FEATURED_SLUGS = new Set([
+  "nowgg-fun",
   "slope",
   "2048",
   "retro-bowl",
@@ -797,6 +799,20 @@ async function getCatalog(): Promise<NormalizedGame[]> {
     });
     return true;
   };
+
+  // 0. Proxy-launched cloud gaming & web portals
+  registerGame({
+    slug: "nowgg-fun",
+    name: "nowgg.fun",
+    author: "Frogie's Arcade",
+    category: "Action & Arcade",
+    image: `/api/proxy?url=${encodeURIComponent("https://nowgg.fun/img/logo.png")}`,
+    playUrl: "",
+    proxyUrl: "https://nowgg.fun/",
+    folder: "nowgg-fun",
+    featured: true,
+    isExternal: false,
+  });
 
   // 1. Primary 55GMS curated catalog
   for (const raw of rawList) {
@@ -2184,6 +2200,12 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
         })
         .join(", ");
       return `srcset="${rewritten}"`;
+    })
+    .replace(/\b(on[a-z]+)=(["'])([\s\S]*?)\2/gi, (_m, attr, quote, handler) => {
+      const code = String(handler || "");
+      if (!code.includes("location")) return `${attr}=${quote}${code}${quote}`;
+      const rewritten = rewriteLocationAssignments(code);
+      return `${attr}=${quote}${rewritten}${quote}`;
     });
 
   out = out.replace(/__VESPER_SCRIPT_SLOT_(\d+)__/g, (_m, n) => {

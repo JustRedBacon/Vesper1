@@ -875,6 +875,12 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
         })
         .join(', ');
       return `srcset="${rewritten}"`;
+    })
+    .replace(/\b(on[a-z]+)=(["'])([\s\S]*?)\2/gi, (_m, attr, quote, handler) => {
+      const code = String(handler || '');
+      if (!code.includes('location')) return `${attr}=${quote}${code}${quote}`;
+      const rewritten = rewriteEpoxyLocationAssignments(code);
+      return `${attr}=${quote}${rewritten}${quote}`;
     });
 
   out = out.replace(/__VESPER_EPOXY_SCRIPT_(\d+)__/g, (_m, n) => {

@@ -66,10 +66,13 @@ export function ProxyBrowserView({
   const [addressInput, setAddressInput] = useState(initialUrl);
   const [pageState, setPageState] = useState<ProxyLoadResult | null>(null);
   const [loading, setLoading] = useState(Boolean(initialUrl));
+  const [slowLoad, setSlowLoad] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [downloadBanner, setDownloadBanner] = useState<string | null>(null);
   const downloadTimerRef = useRef<number | null>(null);
+  const inFlightRef = useRef(false);
+  const requestIdRef = useRef(0);
 
   const currentUrl = historyIndex >= 0 ? history[historyIndex] : '';
 
@@ -166,18 +169,41 @@ export function ProxyBrowserView({
   );
 
   useEffect(() => {
-    if (!loading) return;
-    const safetyTimer = window.setTimeout(() => setLoading(false), 6500);
-    return () => window.clearTimeout(safetyTimer);
-  }, [loading, currentUrl]);
+    if (!loading) {
+      setSlowLoad(false);
+      return;
+    }
+    const slowTimer = window.setTimeout(() => setSlowLoad(true), 3200);
+    // Only clear spinner via safety timeout once pageState actually exists (waiting for iframe subresources)
+    const safetyTimer = pageState
+      ? window.setTimeout(() => setLoading(false), 7500)
+      : null;
+    return () => {
+      window.clearTimeout(slowTimer);
+      if (safetyTimer !== null) window.clearTimeout(safetyTimer);
+    };
+  }, [loading, currentUrl, pageState]);
 
   const performLoad = useCallback(
-    async (targetUrl: string, reqOpts?: ProxyRequestOptions) => {
+    async (
+      targetUrl: string,
+      reqOpts?: ProxyRequestOptions,
+      forceHttpFallback = false,
+    ) => {
+      const reqId = ++requestIdRef.current;
+      inFlightRef.current = true;
       setLoading(true);
+      setSlowLoad(false);
       setErrorMsg(null);
+      setPageState(null);
       try {
-        const result = await loadUrlViaProxy(targetUrl, proxySettings, reqOpts);
+        const effectiveSettings = forceHttpFallback
+          ? { ...proxySettings, mode: 'http' as const }
+          : proxySettings;
+        const result = await loadUrlViaProxy(targetUrl, effectiveSettings, reqOpts);
+        if (reqId !== requestIdRef.current) return;
         if (result.downloadUrl) {
+          inFlightRef.current = false;
           setLoading(false);
           void triggerBrowserDownload({
             url: result.downloadUrl,
@@ -193,10 +219,13 @@ export function ProxyBrowserView({
         } catch {
           onUpdateTabInfo(result.title || 'Proxy', result.finalUrl);
         }
+        inFlightRef.current = false;
         if (result.srcDoc) {
           setLoading(false);
         }
       } catch (err) {
+        if (reqId !== requestIdRef.current) return;
+        inFlightRef.current = false;
         setLoading(false);
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load site');
       }
@@ -244,7 +273,7 @@ export function ProxyBrowserView({
       }, 300);
       return () => window.clearTimeout(t);
     }
-    if (isActive && !pageState && !loading && !errorMsg) {
+    if (isActive && !pageState && !loading && !errorMsg && !inFlightRef.current) {
       void performLoad(currentUrl);
     }
   }, [suspendWhenInactive, isActive, currentUrl, pageState, loading, errorMsg, performLoad]);
@@ -551,17 +580,18 @@ export function ProxyBrowserView({
                 </button>
               </div>
             </motion.div>
-          ) : (
+          ) : pageState && (pageState.srcDoc || pageState.iframeSrc) ? (
             <iframe
+              key={`${pageState.srcDoc ? 'doc' : 'src'}:${pageState.finalUrl}`}
               ref={iframeRef}
               title={`Proxy: ${currentUrl}`}
-              src={pageState?.srcDoc ? undefined : pageState?.iframeSrc}
-              srcDoc={pageState?.srcDoc}
+              src={pageState.srcDoc ? undefined : pageState.iframeSrc}
+              srcDoc={pageState.srcDoc}
               sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"
               onLoad={() => setLoading(false)}
               className="w-full h-full border-0 bg-white"
             />
-          )}
+          ) : null}
 
           <AnimatePresence>
             {downloadBanner && (
@@ -610,6 +640,15 @@ export function ProxyBrowserView({
                     }}
                   />
                 </div>
+                {slowLoad && (
+                  <button
+                    type="button"
+                    onClick={() => void performLoad(currentUrl, undefined, true)}
+                    className="mt-5 px-4 py-1.5 rounded-full bg-white/[0.1] hover:bg-white/[0.18] border border-white/[0.16] text-xs font-medium text-white transition-colors cursor-pointer"
+                  >
+                    Switch to Direct Server Proxy
+                  </button>
+                )}
                 <style>{`
                   @keyframes vesper-proxy-bar {
                     0% { transform: translateX(-100%); }

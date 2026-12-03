@@ -1,7 +1,6 @@
 import express from "express";
 import type { NextFunction, Request, Response } from "express";
 import dns from "node:dns/promises";
-import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -14,1434 +13,15 @@ import {
   ChatServiceError,
   type ChatUserProfile,
 } from "./_chatStore.ts";
+import { registerGameRoutes } from "./_games/routes.ts";
+import {
+  IS_VERCEL,
+  ROOT_DIR,
+  UPSTREAM_TIMEOUT_MS,
+  streamUpstream,
+} from "./_games/upstream.ts";
 
 const gzipAsync = promisify(zlib.gzip);
-
-const REPO_RAW_BASE = "https://raw.githubusercontent.com/55gms/55GMS/main/static";
-const ASSETS_CDN_BASE =
-  process.env.GAME_ASSETS_BASE ||
-  "https://cdn.jsdelivr.net/gh/55gms/assets@613e64206592aeed6abb31dac727edbc99fd263e/misc/";
-
-const IS_VERCEL = Boolean(process.env.VERCEL);
-const ROOT_DIR = process.cwd();
-const CACHE_DIR = IS_VERCEL
-  ? "/tmp/.vesper-cache"
-  : path.resolve(ROOT_DIR, ".cache");
-const CATALOG_CACHE_FILE = path.join(CACHE_DIR, "g.json");
-const STATS_FILE = path.join(CACHE_DIR, "stats.json");
-const CATALOG_TTL_MS = 60 * 60 * 1000;
-const UPSTREAM_TIMEOUT_MS = 15_000;
-const VERCEL_MAX_PROXY_BYTES = 3_500_000;
-
-interface Raw55GmsEntry {
-  name: string;
-  url?: string;
-  image: string;
-  preview?: string;
-  author?: string;
-  usesProxy?: boolean;
-}
-
-interface NormalizedGame {
-  slug: string;
-  name: string;
-  author: string;
-  category: string;
-  image: string;
-  preview?: string;
-  playUrl: string;
-  proxyUrl?: string;
-  folder: string;
-  featured: boolean;
-  isExternal: boolean;
-  externalUrl?: string;
-  plays: number;
-}
-
-const FEATURED_SLUGS = new Set([
-  "nowgg-fun",
-  "slope",
-  "2048",
-  "retro-bowl",
-  "polytrack",
-  "monkey-mart",
-  "subway-surfers",
-  "drive-mad",
-  "moto-x3m",
-  "ovo",
-  "basket-random",
-  "a-dance-of-fire-ice",
-  "cookie-clicker",
-  "run-3",
-  "stickman-hook",
-  "bitlife",
-  "tunnel-rush",
-  "smash-karts",
-  "tiny-fishing",
-]);
-
-const MIME_TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".htm": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".mjs": "application/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".wasm": "application/wasm",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-  ".ico": "image/x-icon",
-  ".mp4": "video/mp4",
-  ".mp3": "audio/mpeg",
-  ".wav": "audio/wav",
-  ".ogg": "audio/ogg",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-  ".ttf": "font/ttf",
-  ".swf": "application/x-shockwave-flash",
-  ".data": "application/octet-stream",
-  ".unityweb": "application/octet-stream",
-};
-
-function getMimeType(filePath: string): string {
-  const ext = path.extname(filePath).toLowerCase();
-  return MIME_TYPES[ext] || "application/octet-stream";
-}
-
-function slugify(input: string): string {
-  return (
-    input
-      .toLowerCase()
-      .replace(/&/g, "and")
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "game"
-  );
-}
-
-function classifyGame(name: string, folder: string): string {
-  const hay = `${name} ${folder}`.toLowerCase();
-
-  if (
-    /(race|racer|racing|drift|car|moto|bike|truck|rally|polytrack|drive|driving|parking|highway|stunt|speed|hill climb|offroad|kart|wheelie|monster track|snow plow|escape road)/.test(
-      hay,
-    )
-  ) {
-    return "Racing & Driving";
-  }
-
-  if (
-    /(soccer|football|basket|bowl|tennis|golf|volley|pingpong|baseball|hockey|boxing|wrestle|pool|8 ball|penalty|skate|ski|snowboard|archery|billiard|fifa|nfl|nba)/.test(
-      hay,
-    )
-  ) {
-    return "Sports";
-  }
-
-  if (
-    /(2048|chess|wordle|sudoku|tetris|sandtris|sandtrix|stack|merge|tower|defense|bloons|btd|pvz|kingdom|stateio|territorial|minesweeper|cut the rope|sort|screw|match|mahjong|solitaire|checkers|riddle|thereisnogame|there is no game|puzzle|brain|quiz|who is|block|hexa)/.test(
-      hay,
-    )
-  ) {
-    return "Puzzle & Strategy";
-  }
-
-  if (
-    /(shoot|sniper|gun|bullet|war|battle|zombie|doom|ultrakill|shellshock|1v1|krunker|combat|rooftop|tank|pirate|ninja|fighter|sword|archer|ragdoll|superhot|time shooter|counter|strike|recoil|temple of boom|templeofboom|halo|call of)/.test(
-      hay,
-    )
-  ) {
-    return "Shooter & Combat";
-  }
-
-  if (
-    /(run|slope|vex|ovo|geometry|dash|mario|subway|temple|parkour|climb|jump|flappy|bunny|stickman|hook|tunnel|space waves|duck life|fireboy|fancy pants|rolling|ball|bouncy|glide|swing|flappy)/.test(
-      hay,
-    )
-  ) {
-    return "Platformer & Runner";
-  }
-
-  if (
-    /(clicker|tycoon|idle|mart|hotel|papa|pizza|burger|cookie|craft|minecraft|eagler|sandbox|factory|farm|bitlife|life|simulator|zoo|fishing|cleaner|paperclips|alchemy|shop|restaurant|cooking)/.test(
-      hay,
-    )
-  ) {
-    return "Simulation & Idle";
-  }
-
-  return "Action & Arcade";
-}
-
-function resolve55GmsPlayUrl(raw: Raw55GmsEntry): {
-  playUrl: string;
-  folder: string;
-  isExternal: boolean;
-  externalUrl?: string;
-} {
-  if (raw.usesProxy) {
-    return {
-      playUrl: "",
-      folder: slugify(raw.name),
-      isExternal: true,
-      externalUrl: raw.url,
-    };
-  }
-
-  if (raw.url && raw.url.startsWith("/misc/play/")) {
-    const queryIndex = raw.url.indexOf("?");
-    const params = new URLSearchParams(
-      queryIndex >= 0 ? raw.url.slice(queryIndex + 1) : "",
-    );
-    const link = (params.get("link") || "").replace(/^\/+|\/+$/g, "");
-    const [linkPath, linkQuery] = link.split(/\?(.*)/s);
-    const cleanPath = (linkPath || "").replace(/^\/+|\/+$/g, "");
-    const lastPart = cleanPath.split("/").pop() || "";
-    const targetPath = `/misc/${cleanPath}${lastPart.includes(".") ? "" : "/index.html"}${linkQuery ? `?${linkQuery}` : ""}`;
-    const folder = cleanPath.split("/")[0] || slugify(raw.name);
-    return { playUrl: targetPath, folder, isExternal: false };
-  }
-
-  if (raw.author && !raw.url) {
-    const parts = (raw.image || "").split("/").filter(Boolean);
-    const gameLink =
-      parts.length >= 2 ? parts[parts.length - 2] : slugify(raw.name);
-    return {
-      playUrl: `/misc/${gameLink}/index.html`,
-      folder: gameLink,
-      isExternal: false,
-    };
-  }
-
-  if (raw.url && raw.url.startsWith("/misc/")) {
-    const [p, q] = raw.url.split(/\?(.*)/s);
-    const clean = p.endsWith("/") ? `${p}index.html` : p;
-    const folder =
-      clean.replace(/^\/misc\//, "").split("/")[0] || slugify(raw.name);
-    return {
-      playUrl: `${clean}${q ? `?${q}` : ""}`,
-      folder,
-      isExternal: false,
-    };
-  }
-
-  if (raw.url && /^https?:\/\//i.test(raw.url)) {
-    return {
-      playUrl: "",
-      folder: slugify(raw.name),
-      isExternal: true,
-      externalUrl: raw.url,
-    };
-  }
-
-  return {
-    playUrl: "",
-    folder: slugify(raw.name),
-    isExternal: true,
-    externalUrl: raw.url,
-  };
-}
-
-let rawCatalogCache: { data: Raw55GmsEntry[]; fetchedAt: number } | null = null;
-let normalizedCache: { data: NormalizedGame[]; fetchedAt: number } | null = null;
-let playStats: Record<string, number> = {};
-
-function ensureCacheDir() {
-  try {
-    if (!fs.existsSync(CACHE_DIR)) {
-      fs.mkdirSync(CACHE_DIR, { recursive: true });
-    }
-  } catch {
-    // Ignore read-only fs errors
-  }
-}
-
-function loadPlayStats() {
-  try {
-    if (fs.existsSync(STATS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(STATS_FILE, "utf8"));
-      if (parsed && typeof parsed === "object") {
-        playStats = parsed as Record<string, number>;
-      }
-    }
-  } catch {
-    playStats = {};
-  }
-}
-
-function savePlayStats() {
-  try {
-    ensureCacheDir();
-    fs.writeFileSync(STATS_FILE, JSON.stringify(playStats, null, 2), "utf8");
-  } catch {
-    // Ignore disk write errors
-  }
-}
-
-loadPlayStats();
-
-async function getRawCatalog(): Promise<Raw55GmsEntry[]> {
-  const now = Date.now();
-  if (rawCatalogCache && now - rawCatalogCache.fetchedAt < CATALOG_TTL_MS) {
-    return rawCatalogCache.data;
-  }
-
-  try {
-    if (fs.existsSync(CATALOG_CACHE_FILE)) {
-      const stat = fs.statSync(CATALOG_CACHE_FILE);
-      if (now - stat.mtimeMs < CATALOG_TTL_MS) {
-        const disk = JSON.parse(
-          fs.readFileSync(CATALOG_CACHE_FILE, "utf8"),
-        ) as Raw55GmsEntry[];
-        rawCatalogCache = { data: disk, fetchedAt: stat.mtimeMs };
-        return disk;
-      }
-    }
-  } catch {
-    // Continue to network fetch
-  }
-
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
-    const resp = await fetch(`${REPO_RAW_BASE}/assets/json/load/g.json`, {
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-
-    if (!resp.ok) {
-      throw new Error(`Upstream catalog failed: ${resp.status}`);
-    }
-
-    const parsed = (await resp.json()) as Raw55GmsEntry[];
-    rawCatalogCache = { data: parsed, fetchedAt: now };
-
-    try {
-      ensureCacheDir();
-      fs.writeFileSync(CATALOG_CACHE_FILE, JSON.stringify(parsed), "utf8");
-    } catch {
-      // Ignore cache write errors
-    }
-
-    return parsed;
-  } catch (err) {
-    try {
-      if (fs.existsSync(CATALOG_CACHE_FILE)) {
-        const fallback = JSON.parse(
-          fs.readFileSync(CATALOG_CACHE_FILE, "utf8"),
-        ) as Raw55GmsEntry[];
-        rawCatalogCache = { data: fallback, fetchedAt: now };
-        return fallback;
-      }
-    } catch {
-      // Ignore
-    }
-    throw err;
-  }
-}
-
-const CHILIBOWL_RAW_BASE =
-  "https://raw.githubusercontent.com/CBGamesdev/chilibowlflash/main";
-
-const OFFLINE_FLASH_GAMES: { file: string; name: string }[] = [
-  { file: "2048.swf", name: "2048 Flash" },
-  { file: "Chess3.swf", name: "Chess 3" },
-  { file: "Doom.swf", name: "Doom" },
-  { file: "DuckLife.swf", name: "Duck Life" },
-  { file: "DuckLife2.swf", name: "Duck Life 2" },
-  { file: "DuckLife3.swf", name: "Duck Life 3" },
-  { file: "DuckLife4.swf", name: "Duck Life 4" },
-  { file: "EarnToDie-2012-2.swf", name: "Earn to Die 2012 Part 2" },
-  { file: "EarnToDie-2012.swf", name: "Earn to Die 2012" },
-  { file: "EarnToDie.swf", name: "Earn to Die" },
-  { file: "EarnToDie2.swf", name: "Earn to Die 2" },
-  { file: "FireboyWatergirl-CrystalTemple.swf", name: "Fireboy and Watergirl: Crystal Temple" },
-  { file: "FireboyWatergirl-ForestTemple.swf", name: "Fireboy and Watergirl: Forest Temple" },
-  { file: "FireboyWatergirl-IceTemple.swf", name: "Fireboy and Watergirl: Ice Temple" },
-  { file: "FireboyWatergirl-LightTemple.swf", name: "Fireboy and Watergirl: Light Temple" },
-  { file: "Minicraft.swf", name: "Minicraft" },
-  { file: "NyanCat-LostInSpace.swf", name: "Nyan Cat: Lost in Space" },
-  { file: "PACMAN.swf", name: "Pac-Man" },
-  { file: "Run.swf", name: "Run" },
-  { file: "Run2.swf", name: "Run 2" },
-  { file: "Run3.swf", name: "Run 3" },
-  { file: "Tetris.swf", name: "Tetris" },
-];
-
-const ELLIEEET_FLASH_GAMES: { file: string; name: string }[] = [
-  { file: "alien_hominid.swf", name: "Alien Hominid" },
-  { file: "bitey1.swf", name: "Brackenwood: Bitey" },
-  { file: "flyguy.swf", name: "Fly Guy" },
-  { file: "marvin_spectrum.swf", name: "Marvin Spectrum" },
-  { file: "saturday_morning_watchmen.swf", name: "Saturday Morning Watchmen" },
-  { file: "synj1.swf", name: "Synj 1" },
-  { file: "synj2.swf", name: "Synj 2" },
-  { file: "wasted_sky.swf", name: "Wasted Sky" },
-];
-
-function canonicalGameKey(rawName: string): string {
-  const cleaned = rawName
-    .replace(/&amp;/gi, " and ")
-    .replace(/&#39;|&apos;/gi, "")
-    .toLowerCase()
-    .replace(/\((flash|html5?|ruffle|web|old|new|remastered)\)/gi, " ")
-    .replace(/['’`]/g, "")
-    .replace(/^the\s+/i, "")
-    .replace(/&/g, " and ")
-    .replace(/\./g, " ")
-    .replace(/[_-]+/g, " ")
-    .replace(/[^a-z0-9 ]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  const aliases: Record<string, string> = {
-    "bloons tower defense": "bloonstd",
-    "bloons tower defense 1": "bloonstd",
-    btd: "bloonstd",
-    "moto x3m 2": "motox3m2",
-    "moto x3m 3": "motox3m3",
-    "moto x3m 4 winter": "motox3mwinter",
-    "moto x3m 5 pool party": "motox3mpoolparty",
-    "moto x3m 6 spooky land": "motox3mspooky",
-    "moto x3m spooky land": "motox3mspooky",
-    fnaf: "fivenightsatfreddys",
-    "fnaf 1": "fivenightsatfreddys",
-    "fnaf 2": "fivenightsatfreddys2",
-    "fnaf 3": "fivenightsatfreddys3",
-    "fnaf 4": "fivenightsatfreddys4",
-    adofai: "adanceoffireandice",
-  };
-  const resolved = (aliases[cleaned] || cleaned).replace(/\s+/g, "");
-  return aliases[resolved] || resolved;
-}
-
-function inferCoverPlatformBadge(name: string, playUrl: string): string {
-  const m = /\((GBA|NES|N64|SNES|DS)\)/i.exec(name);
-  if (m) {
-    const tag = m[1].toUpperCase();
-    return tag === "DS" ? "NDS" : tag;
-  }
-  if (
-    playUrl.includes("/api/flash-player") ||
-    playUrl.includes("/_flash/") ||
-    playUrl.includes("/_ellieeet/")
-  ) {
-    return "FLASH";
-  }
-  return "ARCADE";
-}
-
-function escapeCoverXml(input: string): string {
-  return input
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function hashCoverSeed(str: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-function wrapCoverLines(rawTitle: string): string[] {
-  const cleaned = rawTitle
-    .replace(/\s*\((?:GBA|NES|N64|SNES|DS)\)\s*$/i, "")
-    .replace(/\s+/g, " ")
-    .trim() || rawTitle.trim();
-  const words = cleaned.split(" ");
-  const lines: string[] = [];
-  let cur = "";
-  for (const w of words) {
-    const candidate = cur ? `${cur} ${w}` : w;
-    if (candidate.length <= 18) {
-      cur = candidate;
-    } else {
-      if (cur) lines.push(cur);
-      cur = w;
-      if (lines.length === 1 && cur.length > 18) {
-        cur = `${cur.slice(0, 17)}…`;
-        break;
-      }
-    }
-  }
-  if (cur && lines.length < 2) lines.push(cur);
-  if (lines.length > 2) lines.length = 2;
-  return lines;
-}
-
-function renderGameCoverSvg(opts: {
-  slug: string;
-  title: string;
-  category: string;
-  badge: string;
-}): string {
-  const key = `${opts.slug} ${opts.title}`.toLowerCase();
-  const seed = hashCoverSeed(`${opts.slug}:${opts.title}`);
-
-  type Palette = { bg1: string; bg2: string; accent: string; glow: string; rim: string };
-  const palettes: Palette[] = [
-    { bg1: "#2d1238", bg2: "#100818", accent: "#f472b6", glow: "#c084fc", rim: "#fbcfe8" },
-    { bg1: "#0f2747", bg2: "#07101f", accent: "#38bdf8", glow: "#6366f1", rim: "#bae6fd" },
-    { bg1: "#3b1419", bg2: "#14070b", accent: "#ef4444", glow: "#fb923c", rim: "#fecaca" },
-    { bg1: "#0e312a", bg2: "#061412", accent: "#34d399", glow: "#2dd4bf", rim: "#a7f3d0" },
-    { bg1: "#352110", bg2: "#140c06", accent: "#fbbf24", glow: "#f97316", rim: "#fde68a" },
-    { bg1: "#211d49", bg2: "#0b0a1d", accent: "#a78bfa", glow: "#ec4899", rim: "#ddd6fe" },
-  ];
-
-  let pal = palettes[seed % palettes.length];
-  let motif = "";
-
-  if (/emerald|pokemon/.test(key)) {
-    pal = { bg1: "#0c3b2a", bg2: "#051711", accent: "#34d399", glow: "#10b981", rim: "#a7f3d0" };
-    motif = `
-      <polygon points="200,56 244,98 244,148 200,190 156,148 156,98" fill="#10b981" fill-opacity="0.28" stroke="#6ee7b7" stroke-width="3"/>
-      <polygon points="200,74 228,104 228,142 200,172 172,142 172,104" fill="#34d399" fill-opacity="0.55" stroke="#ecfdf5" stroke-width="2"/>
-      <line x1="156" y1="123" x2="244" y2="123" stroke="#ecfdf5" stroke-width="4" stroke-opacity="0.75"/>
-      <circle cx="200" cy="123" r="14" fill="#064e3b" stroke="#ecfdf5" stroke-width="3.5"/>
-      <circle cx="200" cy="123" r="5" fill="#a7f3d0"/>`;
-  } else if (/mario kart/.test(key)) {
-    pal = { bg1: "#3c1322", bg2: "#120713", accent: "#ef4444", glow: "#facc15", rim: "#fde047" };
-    motif = `
-      <circle cx="200" cy="122" r="52" fill="#18181b" stroke="#f8fafc" stroke-width="6"/>
-      <circle cx="200" cy="122" r="34" fill="#27272a" stroke="#ef4444" stroke-width="4"/>
-      <circle cx="200" cy="122" r="14" fill="#facc15"/>
-      <path d="M166 122 L148 122 M252 122 L234 122 M200 70 L200 88 M200 156 L200 174" stroke="#f8fafc" stroke-width="4" stroke-linecap="round"/>`;
-  } else if (/mario|mari0/.test(key)) {
-    pal =
-      seed % 2 === 0
-        ? { bg1: "#451319", bg2: "#14070b", accent: "#ef4444", glow: "#f59e0b", rim: "#fecaca" }
-        : { bg1: "#182854", bg2: "#090f24", accent: "#f87171", glow: "#38bdf8", rim: "#fde047" };
-    motif = `
-      <path d="M144 128 C144 84 256 84 256 128 Z" fill="#ef4444" stroke="#fecaca" stroke-width="3"/>
-      <path d="M138 128 Q200 118 266 134 Q256 148 144 142 Z" fill="#b91c1c"/>
-      <circle cx="200" cy="105" r="20" fill="#ffffff"/>
-      <path d="M189 114 L189 96 L200 107 L211 96 L211 114" fill="none" stroke="#dc2626" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round"/>`;
-  } else if (/donkey kong/.test(key)) {
-    pal = { bg1: "#42210b", bg2: "#140b05", accent: "#f59e0b", glow: "#ef4444", rim: "#fde68a" };
-    motif = `
-      <rect x="156" y="72" width="88" height="100" rx="22" fill="#92400e" stroke="#f59e0b" stroke-width="3.5"/>
-      <line x1="158" y1="96" x2="242" y2="96" stroke="#fde68a" stroke-width="5"/>
-      <line x1="158" y1="148" x2="242" y2="148" stroke="#fde68a" stroke-width="5"/>
-      <text x="200" y="131" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="900" font-size="26" fill="#fef3c7">DK</text>`;
-  } else if (/sonic/.test(key)) {
-    pal = { bg1: "#102e63", bg2: "#061026", accent: "#38bdf8", glow: "#facc15", rim: "#bae6fd" };
-    motif = `
-      <circle cx="200" cy="122" r="46" fill="none" stroke="#facc15" stroke-width="12"/>
-      <circle cx="200" cy="122" r="46" fill="none" stroke="#fef08a" stroke-width="3" stroke-dasharray="22 14"/>
-      <polygon points="154,104 128,116 150,126 124,142 158,144" fill="#38bdf8"/>`;
-  } else if (/portal/.test(key)) {
-    pal = { bg1: "#11253a", bg2: "#080d18", accent: "#38bdf8", glow: "#f97316", rim: "#e0f2fe" };
-    motif = `
-      <ellipse cx="164" cy="124" rx="22" ry="44" fill="#0284c7" fill-opacity="0.28" stroke="#38bdf8" stroke-width="5"/>
-      <ellipse cx="236" cy="124" rx="22" ry="44" fill="#ea580c" fill-opacity="0.28" stroke="#fb923c" stroke-width="5"/>
-      <rect x="184" y="108" width="32" height="32" rx="4" fill="#e2e8f0" stroke="#94a3b8" stroke-width="2.5"/>
-      <circle cx="200" cy="124" r="6" fill="#f472b6"/>`;
-  } else if (/bloxorz/.test(key)) {
-    pal = { bg1: "#2c1e16", bg2: "#0e0a08", accent: "#f97316", glow: "#fbbf24", rim: "#fed7aa" };
-    motif = `
-      <polygon points="200,72 246,96 200,120 154,96" fill="#fb923c" stroke="#fed7aa" stroke-width="2.5"/>
-      <polygon points="154,96 200,120 200,174 154,150" fill="#c2410c" stroke="#fed7aa" stroke-width="2.5"/>
-      <polygon points="246,96 200,120 200,174 246,150" fill="#ea580c" stroke="#fed7aa" stroke-width="2.5"/>`;
-  } else if (/2048/.test(key)) {
-    pal = { bg1: "#3a2a0b", bg2: "#130f06", accent: "#facc15", glow: "#f59e0b", rim: "#fef08a" };
-    motif = `
-      <rect x="148" y="72" width="48" height="48" rx="9" fill="#fde047"/>
-      <rect x="204" y="72" width="48" height="48" rx="9" fill="#fb923c"/>
-      <rect x="148" y="128" width="48" height="48" rx="9" fill="#f59e0b"/>
-      <rect x="204" y="128" width="48" height="48" rx="9" fill="#ef4444"/>
-      <text x="172" y="104" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="900" font-size="22" fill="#422006">2</text>
-      <text x="228" y="104" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="900" font-size="22" fill="#ffffff">0</text>
-      <text x="172" y="160" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="900" font-size="22" fill="#ffffff">4</text>
-      <text x="228" y="160" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="900" font-size="22" fill="#ffffff">8</text>`;
-  } else if (/fireboy|watergirl/.test(key)) {
-    const isCrystal = /crystal/.test(key);
-    const isForest = /forest/.test(key);
-    const isIce = /ice/.test(key);
-    pal = isCrystal
-      ? { bg1: "#2b1644", bg2: "#0d0819", accent: "#c084fc", glow: "#38bdf8", rim: "#e9d5ff" }
-      : isForest
-        ? { bg1: "#113322", bg2: "#07130d", accent: "#4ade80", glow: "#fb923c", rim: "#bbf7d0" }
-        : isIce
-          ? { bg1: "#0f2e49", bg2: "#07121e", accent: "#7dd3fc", glow: "#f97316", rim: "#e0f2fe" }
-          : { bg1: "#3b2c10", bg2: "#130f07", accent: "#fde047", glow: "#38bdf8", rim: "#fef9c3" };
-    motif = `
-      <path d="M168 164 C144 164 142 132 162 110 C164 94 176 80 174 68 C192 84 196 104 190 116 C198 106 202 126 196 144 C192 158 182 164 168 164 Z" fill="#f97316" stroke="#fed7aa" stroke-width="2.5"/>
-      <path d="M234 74 C252 104 260 124 260 140 C260 156 248 166 234 166 C220 166 208 156 208 140 C208 124 216 104 234 74 Z" fill="#38bdf8" stroke="#bae6fd" stroke-width="2.5"/>`;
-  } else if (/earn to die/.test(key)) {
-    const variant = /2012 part 2/.test(key) ? 3 : /2012/.test(key) ? 2 : /2/.test(key) ? 1 : 0;
-    const accents = ["#fb923c", "#ef4444", "#eab308", "#f43f5e"];
-    pal = { bg1: "#3b1c0e", bg2: "#120906", accent: accents[variant], glow: "#fbbf24", rim: "#fed7aa" };
-    motif = `
-      <path d="M132 140 L152 104 L214 104 L244 124 L268 128 L264 148 L132 148 Z" fill="#3f3f46" stroke="${accents[variant]}" stroke-width="3"/>
-      <circle cx="164" cy="152" r="19" fill="#18181b" stroke="#f4f4f5" stroke-width="4"/>
-      <circle cx="238" cy="152" r="19" fill="#18181b" stroke="#f4f4f5" stroke-width="4"/>
-      <circle cx="164" cy="152" r="7" fill="${accents[variant]}"/>
-      <circle cx="238" cy="152" r="7" fill="${accents[variant]}"/>
-      <polygon points="244,104 276,94 262,118" fill="#fbbf24"/>`;
-  } else if (/nyan cat/.test(key)) {
-    pal = { bg1: "#12214f", bg2: "#05091d", accent: "#f472b6", glow: "#38bdf8", rim: "#fbcfe8" };
-    motif = `
-      <rect x="116" y="98" width="70" height="8" fill="#ef4444"/>
-      <rect x="116" y="106" width="70" height="8" fill="#fb923c"/>
-      <rect x="116" y="114" width="70" height="8" fill="#facc15"/>
-      <rect x="116" y="122" width="70" height="8" fill="#4ade80"/>
-      <rect x="116" y="130" width="70" height="8" fill="#38bdf8"/>
-      <rect x="116" y="138" width="70" height="8" fill="#a855f7"/>
-      <rect x="176" y="96" width="66" height="50" rx="10" fill="#fde68a"/>
-      <rect x="183" y="102" width="52" height="38" rx="7" fill="#f472b6"/>
-      <circle cx="242" cy="126" r="18" fill="#94a3b8"/>
-      <circle cx="237" cy="123" r="3" fill="#0f172a"/>
-      <circle cx="249" cy="123" r="3" fill="#0f172a"/>`;
-  } else if (/shark/.test(key)) {
-    const isMiami = /miami/.test(key);
-    pal = isMiami
-      ? { bg1: "#143547", bg2: "#07111d", accent: "#2dd4bf", glow: "#f472b6", rim: "#99f6e4" }
-      : { bg1: "#192647", bg2: "#080d1a", accent: "#60a5fa", glow: "#f43f5e", rim: "#bfdbfe" };
-    motif = `
-      <path d="M168 148 Q186 78 228 74 Q212 114 234 148 Z" fill="#94a3b8" stroke="#f8fafc" stroke-width="3"/>
-      <path d="M126 150 Q150 138 174 150 Q198 162 222 150 Q246 138 274 150" fill="none" stroke="${pal.accent}" stroke-width="5" stroke-linecap="round"/>`;
-  } else if (/chess/.test(key)) {
-    pal = { bg1: "#1f2437", bg2: "#0b0d15", accent: "#e2e8f0", glow: "#818cf8", rim: "#f8fafc" };
-    motif = `
-      <rect x="150" y="72" width="100" height="100" rx="14" fill="#1e293b" stroke="#94a3b8" stroke-width="2.5"/>
-      <path d="M180 156 L224 156 L218 134 C216 118 228 106 222 92 C214 82 192 86 184 98 L174 114 L188 120 L196 112 C194 128 182 138 180 156 Z" fill="#f8fafc"/>`;
-  } else if (/blackjack/.test(key)) {
-    pal = { bg1: "#103524", bg2: "#06140d", accent: "#4ade80", glow: "#ef4444", rim: "#f8fafc" };
-    motif = `
-      <g transform="rotate(-10 186 122)"><rect x="158" y="80" width="54" height="80" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/></g>
-      <g transform="rotate(8 214 122)"><rect x="188" y="80" width="54" height="80" rx="8" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/><text x="215" y="130" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="900" font-size="30" fill="#111827">21</text></g>`;
-  } else if (/doom|wolfenstein|contra|commando|goldeneye|wasted sky|synj/.test(key)) {
-    pal = { bg1: "#421114", bg2: "#130608", accent: "#ef4444", glow: "#f59e0b", rim: "#fecaca" };
-    motif = `
-      <circle cx="200" cy="122" r="46" fill="none" stroke="#ef4444" stroke-width="4" stroke-dasharray="18 10"/>
-      <circle cx="200" cy="122" r="24" fill="none" stroke="#fca5a5" stroke-width="2.5"/>
-      <line x1="200" y1="66" x2="200" y2="96" stroke="#fef2f2" stroke-width="3.5"/>
-      <line x1="200" y1="148" x2="200" y2="178" stroke="#fef2f2" stroke-width="3.5"/>
-      <line x1="144" y1="122" x2="174" y2="122" stroke="#fef2f2" stroke-width="3.5"/>
-      <line x1="226" y1="122" x2="256" y2="122" stroke="#fef2f2" stroke-width="3.5"/>
-      <circle cx="200" cy="122" r="5" fill="#facc15"/>`;
-  } else if (/papa|pastaria/.test(key)) {
-    pal = { bg1: "#421e10", bg2: "#170a06", accent: "#fbbf24", glow: "#ef4444", rim: "#fef3c7" };
-    motif = `
-      <path d="M168 118 C154 114 154 90 172 86 C178 70 222 70 228 86 C246 90 246 114 232 118 L230 144 L170 144 Z" fill="#ffffff" stroke="#fde68a" stroke-width="2.5"/>
-      <rect x="168" y="144" width="64" height="14" rx="4" fill="#ef4444"/>`;
-  } else if (/batman|watchmen/.test(key)) {
-    pal = { bg1: "#252136", bg2: "#0a0910", accent: "#facc15", glow: "#818cf8", rim: "#fef08a" };
-    motif = `
-      <ellipse cx="200" cy="122" rx="56" ry="38" fill="#facc15"/>
-      <path d="M160 122 Q178 96 192 112 L200 94 L208 112 Q222 96 240 122 Q222 134 212 126 L200 144 L188 126 Q178 134 160 122 Z" fill="#09090b"/>`;
-  } else if (/street fighter|mortal kombat|punch out|wwf|bloody rage|hobo|dad n|electricman|color combat/.test(key)) {
-    pal = { bg1: "#3d122d", bg2: "#11060f", accent: "#f43f5e", glow: "#facc15", rim: "#fecdd3" };
-    motif = `
-      <polygon points="212,68 172,126 198,126 186,174 230,114 202,114" fill="#facc15" stroke="#fef08a" stroke-width="2.5"/>
-      <circle cx="200" cy="122" r="50" fill="none" stroke="#f43f5e" stroke-width="3" stroke-opacity="0.6"/>`;
-  } else if (/minicraft|voxel/.test(key)) {
-    pal = { bg1: "#14351e", bg2: "#061209", accent: "#4ade80", glow: "#a3e635", rim: "#dcfce7" };
-    motif = `
-      <rect x="160" y="82" width="80" height="80" rx="10" fill="#78350f" stroke="#bbf7d0" stroke-width="2.5"/>
-      <path d="M160 82 H240 V106 L226 114 L214 104 L200 116 L186 104 L172 114 L160 106 Z" fill="#22c55e"/>`;
-  } else if (/dinosaur|duck|fly guy|yeti|pingu/.test(key)) {
-    pal = { bg1: "#142c44", bg2: "#07101b", accent: "#38bdf8", glow: "#fde047", rim: "#e0f2fe" };
-    motif = `
-      <path d="M150 132 C164 100 198 86 234 94 C218 112 222 126 244 128 C218 148 184 156 150 132 Z" fill="#38bdf8" stroke="#e0f2fe" stroke-width="3"/>
-      <circle cx="212" cy="108" r="4" fill="#0f172a"/>`;
-  } else if (/nba|mini putt|apple shooter/.test(key)) {
-    pal = { bg1: "#3b1c0e", bg2: "#120906", accent: "#fb923c", glow: "#4ade80", rim: "#fed7aa" };
-    motif = `
-      <circle cx="200" cy="122" r="42" fill="#ea580c" stroke="#fed7aa" stroke-width="3"/>
-      <path d="M158 122 H242 M200 80 V164 M170 92 Q200 122 170 152 M230 92 Q200 122 230 152" fill="none" stroke="#431407" stroke-width="3"/>`;
-  } else if (/prison|diamond/.test(key)) {
-    pal = { bg1: "#112f42", bg2: "#06111a", accent: "#38bdf8", glow: "#a5f3fc", rim: "#ecfeff" };
-    motif = `
-      <polygon points="174,84 226,84 248,112 200,166 152,112" fill="#38bdf8" fill-opacity="0.7" stroke="#ecfeff" stroke-width="3"/>
-      <line x1="152" y1="112" x2="248" y2="112" stroke="#ecfeff" stroke-width="2.5"/>
-      <polyline points="174,84 200,112 226,84" fill="none" stroke="#ecfeff" stroke-width="2"/>`;
-  } else {
-    motif = `
-      <polygon points="200,72 246,98 246,146 200,172 154,146 154,98" fill="${pal.accent}" fill-opacity="0.24" stroke="${pal.rim}" stroke-width="3"/>
-      <polygon points="186,102 226,122 186,142" fill="${pal.rim}"/>`;
-  }
-
-  const lines = wrapCoverLines(opts.title);
-  const badgeText = escapeCoverXml(opts.badge.slice(0, 8));
-  const categoryText = escapeCoverXml(opts.category.slice(0, 22));
-  const line1 = escapeCoverXml(lines[0] || opts.title);
-  const line2 = lines[1] ? escapeCoverXml(lines[1]) : "";
-  const titleY1 = line2 ? 236 : 252;
-  const gradId = `g_${seed.toString(36)}`;
-  const glowId = `r_${seed.toString(36)}`;
-
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" width="400" height="300">
-  <defs>
-    <linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="${pal.bg1}"/>
-      <stop offset="100%" stop-color="${pal.bg2}"/>
-    </linearGradient>
-    <radialGradient id="${glowId}" cx="50%" cy="40%" r="55%">
-      <stop offset="0%" stop-color="${pal.glow}" stop-opacity="0.42"/>
-      <stop offset="100%" stop-color="${pal.bg2}" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="scrim_${seed.toString(36)}" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#05040a" stop-opacity="0"/>
-      <stop offset="55%" stop-color="#05040a" stop-opacity="0.72"/>
-      <stop offset="100%" stop-color="#05040a" stop-opacity="0.96"/>
-    </linearGradient>
-  </defs>
-  <rect width="400" height="300" fill="url(#${gradId})"/>
-  <rect width="400" height="300" fill="url(#${glowId})"/>
-  <g opacity="0.14" stroke="#ffffff" stroke-width="1">
-    <line x1="0" y1="60" x2="400" y2="60"/>
-    <line x1="0" y1="120" x2="400" y2="120"/>
-    <line x1="0" y1="180" x2="400" y2="180"/>
-    <line x1="80" y1="0" x2="80" y2="210"/>
-    <line x1="160" y1="0" x2="160" y2="210"/>
-    <line x1="240" y1="0" x2="240" y2="210"/>
-    <line x1="320" y1="0" x2="320" y2="210"/>
-  </g>
-  <circle cx="200" cy="122" r="66" fill="${pal.accent}" fill-opacity="0.12" stroke="${pal.accent}" stroke-opacity="0.32" stroke-width="1.5"/>
-  ${motif}
-  <rect x="0" y="164" width="400" height="136" fill="url(#scrim_${seed.toString(36)})"/>
-  <rect x="18" y="16" width="${Math.max(54, badgeText.length * 9 + 20)}" height="24" rx="12" fill="#09080f" fill-opacity="0.72" stroke="${pal.accent}" stroke-opacity="0.65" stroke-width="1"/>
-  <text x="${18 + Math.max(54, badgeText.length * 9 + 20) / 2}" y="32" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="700" font-size="11" letter-spacing="1.2" fill="${pal.rim}">${badgeText}</text>
-  <text x="200" y="${titleY1}" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="22" fill="#ffffff">${line1}</text>
-  ${line2 ? `<text x="200" y="262" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="22" fill="#ffffff">${line2}</text>` : ""}
-  <text x="200" y="284" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="600" font-size="11" letter-spacing="0.6" fill="#cbd5e1" fill-opacity="0.82">${categoryText}</text>
-</svg>`;
-}
-
-async function fetchChilibowlEntries(): Promise<
-  Array<{ name: string; href: string }>
-> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8_000);
-  try {
-    const resp = await fetch(`${CHILIBOWL_RAW_BASE}/index.html`, {
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!resp.ok) return [];
-    const html = await resp.text();
-    const out: Array<{ name: string; href: string }> = [];
-    for (const m of html.matchAll(/<a\s+href="([^"]+)"[^>]*>([^<]+)<\/a>/gi)) {
-      const href = (m[1] || "").trim().replace(/^\/+/, "");
-      const name = (m[2] || "").replace(/\s+/g, " ").trim();
-      if (
-        !href ||
-        !name ||
-        href.includes("..") ||
-        /^https?:/i.test(href) ||
-        /^mailto:/i.test(href) ||
-        /credits\.html|mediamisc|github/i.test(href)
-      ) {
-        continue;
-      }
-      out.push({ name, href });
-    }
-    return out;
-  } catch {
-    clearTimeout(timer);
-    return [];
-  }
-}
-
-async function getCatalog(): Promise<NormalizedGame[]> {
-  const now = Date.now();
-  if (normalizedCache && now - normalizedCache.fetchedAt < CATALOG_TTL_MS) {
-    return normalizedCache.data.map((g) => ({
-      ...g,
-      plays: playStats[g.slug] || 0,
-    }));
-  }
-
-  const [rawListRes, chilibowlRes] = await Promise.allSettled([
-    getRawCatalog(),
-    fetchChilibowlEntries(),
-  ]);
-
-  const rawList = rawListRes.status === "fulfilled" ? rawListRes.value : [];
-  const chilibowlList = chilibowlRes.status === "fulfilled" ? chilibowlRes.value : [];
-
-  const seenSlugs = new Set<string>();
-  const seenKeys = new Set<string>();
-  const normalized: NormalizedGame[] = [];
-
-  const registerGame = (entry: Omit<NormalizedGame, "plays">): boolean => {
-    const cleanName = entry.name.trim();
-    if (!cleanName) return false;
-    const canon = canonicalGameKey(cleanName);
-    if (!canon || seenKeys.has(canon)) return false;
-
-    const baseSlug = slugify(cleanName);
-    if (seenSlugs.has(baseSlug)) return false;
-
-    const resolvedImage = entry.image.trim()
-      ? entry.image.trim()
-      : `/api/game-cover/${encodeURIComponent(baseSlug)}.svg?t=${encodeURIComponent(cleanName)}&c=${encodeURIComponent(entry.category)}&b=${encodeURIComponent(inferCoverPlatformBadge(cleanName, entry.playUrl))}`;
-
-    seenKeys.add(canon);
-    seenSlugs.add(baseSlug);
-    normalized.push({
-      ...entry,
-      slug: baseSlug,
-      name: cleanName,
-      image: resolvedImage,
-      plays: playStats[baseSlug] || 0,
-    });
-    return true;
-  };
-
-  // 0. Proxy-launched cloud gaming & web portals
-  registerGame({
-    slug: "nowgg-fun",
-    name: "nowgg.fun",
-    author: "Frogie's Arcade",
-    category: "Action & Arcade",
-    image: `/api/proxy?url=${encodeURIComponent("https://nowgg.fun/img/logo.png")}`,
-    playUrl: "",
-    proxyUrl: "https://nowgg.fun/",
-    folder: "nowgg-fun",
-    featured: true,
-    isExternal: false,
-  });
-
-  // 1. Primary 55GMS curated catalog
-  for (const raw of rawList) {
-    if (!raw?.name) continue;
-    if (
-      raw.name.includes("Request A Game") ||
-      raw.url?.includes("docs.google.com/forms")
-    ) {
-      continue;
-    }
-
-    const resolved = resolve55GmsPlayUrl(raw);
-    if (!resolved.playUrl && !resolved.externalUrl) continue;
-
-    const baseSlug = slugify(raw.name);
-    registerGame({
-      slug: baseSlug,
-      name: raw.name.trim(),
-      author: (raw.author || "Arcade Archive").trim(),
-      category: classifyGame(raw.name, resolved.folder),
-      image: (raw.image || "").replace(
-        /^https:\/\/cdn\.jsdelivr\.net\/gh\/55gms\/assets@/i,
-        "/_assets_cdn/",
-      ),
-      preview: raw.preview,
-      playUrl: resolved.playUrl,
-      folder: resolved.folder,
-      featured: FEATURED_SLUGS.has(baseSlug),
-      isExternal: resolved.isExternal,
-      externalUrl: resolved.externalUrl,
-    });
-  }
-
-  // 2. CBGamesdev/chilibowlflash (HTML, Ruffle Flash, GBA/N64/SNES/DS - deduplicated)
-  for (const item of chilibowlList) {
-    const cleanHref = item.href.replace(/^\/+/, "");
-    const isSwf = /\.swf$/i.test(cleanHref);
-    const playUrl = isSwf
-      ? `/api/flash-player?src=${encodeURIComponent(`/_chilibowl/${cleanHref}`)}&title=${encodeURIComponent(item.name)}`
-      : `/_chilibowl/${cleanHref}`;
-    registerGame({
-      slug: slugify(item.name),
-      name: item.name,
-      author: "ChiliBowl Flash",
-      category: classifyGame(item.name, cleanHref),
-      image: "",
-      playUrl,
-      folder: cleanHref.split("/")[0] || slugify(item.name),
-      featured: false,
-      isExternal: false,
-    });
-  }
-
-  // 3. Steve-Tech/Offline-Flash-Games (Ruffle SWF archive - deduplicated)
-  for (const swf of OFFLINE_FLASH_GAMES) {
-    registerGame({
-      slug: slugify(swf.name),
-      name: swf.name,
-      author: "Flash Archive",
-      category: classifyGame(swf.name, swf.file),
-      image: "",
-      playUrl: `/api/flash-player?src=${encodeURIComponent(`/_flash/${swf.file}`)}&title=${encodeURIComponent(swf.name)}`,
-      folder: "flash",
-      featured: false,
-      isExternal: false,
-    });
-  }
-
-  // 4. ellieeet123/ellieeet123.github.io (Ruffle SWF classics - deduplicated)
-  for (const swf of ELLIEEET_FLASH_GAMES) {
-    registerGame({
-      slug: slugify(swf.name),
-      name: swf.name,
-      author: "Ellieeet Archive",
-      category: classifyGame(swf.name, swf.file),
-      image: "",
-      playUrl: `/api/flash-player?src=${encodeURIComponent(`/_ellieeet/ruffle-demo/swfs/${swf.file}`)}&title=${encodeURIComponent(swf.name)}`,
-      folder: "ellieeet",
-      featured: false,
-      isExternal: false,
-    });
-  }
-
-  normalized.sort((a, b) => a.name.localeCompare(b.name));
-  normalizedCache = { data: normalized, fetchedAt: now };
-  return normalized;
-}
-
-const textFileCache = new Map<
-  string,
-  { body: string; contentType: string; at: number }
->();
-const TEXT_CACHE_MAX = 400;
-
-async function fetchRepoText(
-  repoRelativePath: string,
-  contentType: string,
-): Promise<{ body: string; contentType: string } | null> {
-  const cached = textFileCache.get(repoRelativePath);
-  if (cached && Date.now() - cached.at < CATALOG_TTL_MS) {
-    return { body: cached.body, contentType: cached.contentType };
-  }
-
-  const targetUrl = `${REPO_RAW_BASE}/${repoRelativePath.replace(/^\/+/, "")}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
-
-  try {
-    const resp = await fetch(targetUrl, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!resp.ok) return null;
-    const body = await resp.text();
-    if (textFileCache.size >= TEXT_CACHE_MAX) {
-      const oldestKey = textFileCache.keys().next().value;
-      if (oldestKey) textFileCache.delete(oldestKey);
-    }
-    textFileCache.set(repoRelativePath, { body, contentType, at: Date.now() });
-    return { body, contentType };
-  } catch {
-    clearTimeout(timer);
-    return null;
-  }
-}
-
-async function streamUpstream(
-  targetUrl: string,
-  req: Request,
-  res: Response,
-  fallbackMime: string,
-): Promise<boolean> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
-  res.on("close", () => controller.abort());
-
-  try {
-    const headers: Record<string, string> = { "accept-encoding": "identity" };
-    if (req.headers.range) headers.range = String(req.headers.range);
-
-    const upstream = await fetch(targetUrl, {
-      method: req.method === "HEAD" ? "HEAD" : "GET",
-      headers,
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-
-    if (upstream.status !== 200 && upstream.status !== 206) {
-      await upstream.body?.cancel().catch(() => {});
-      return false;
-    }
-
-    // Guard against CDN rate-limit error pages served as HTTP 200 for binary game chunks
-    const contentLength = Number(upstream.headers.get("content-length") || 0);
-    const upstreamCt = (upstream.headers.get("content-type") || "").toLowerCase();
-    if (
-      contentLength > 0 &&
-      contentLength <= 1024 &&
-      upstreamCt.startsWith("text/") &&
-      !fallbackMime.startsWith("text/")
-    ) {
-      await upstream.body?.cancel().catch(() => {});
-      return false;
-    }
-
-    // Vercel serverless functions cap response bodies at 4.5 MB; redirect large game binaries directly to CDN
-    if (IS_VERCEL && contentLength > VERCEL_MAX_PROXY_BYTES) {
-      await upstream.body?.cancel().catch(() => {});
-      res.redirect(302, targetUrl);
-      return true;
-    }
-
-    res.status(upstream.status);
-    const passHeaders = [
-      "content-length",
-      "content-range",
-      "accept-ranges",
-      "etag",
-      "last-modified",
-    ];
-    for (const h of passHeaders) {
-      const val = upstream.headers.get(h);
-      if (val) res.setHeader(h, val);
-    }
-
-    res.setHeader("Content-Type", fallbackMime);
-    res.setHeader("Cache-Control", "public, max-age=3600");
-
-    if (req.method === "HEAD" || !upstream.body) {
-      res.end();
-      return true;
-    }
-
-    await pipeline(
-      Readable.fromWeb(
-        upstream.body as unknown as import("node:stream/web").ReadableStream,
-      ),
-      res,
-    );
-    return true;
-  } catch {
-    clearTimeout(timer);
-    if (!res.headersSent) return false;
-    res.destroy();
-    return true;
-  }
-}
-
-const CLEAN_SCRIPT_JS_SHIM = `
-// Clean Arcade runtime shim: preserves local API helpers without ad scripts or panic redirects.
-(function () {
-  window.adChoices = function () {
-    return { partner: false, adsense: false, banners: false };
-  };
-  window.isPremium = function () {
-    return true;
-  };
-})();
-`;
-
-const CLEAN_AD_JS_SHIM = `/* Clean Arcade mode: ads disabled */`;
-
-const CLEAN_SDK_SHIM = `
-// Clean non-blocking game SDK shim for Poki, CrazyGames, and GameDistribution compatibility
-(function () {
-  if (!window.PokiSDK) {
-    window.PokiSDK = {
-      init: function () { return Promise.resolve(); },
-      initWithVideoHB: function () { return Promise.resolve(); },
-      gameLoadingStart: function () {},
-      gameLoadingFinished: function () {},
-      gameLoadingProgress: function () {},
-      gameplayStart: function () {},
-      gameplayStop: function () {},
-      commercialBreak: function () { return Promise.resolve(); },
-      rewardedBreak: function () { return Promise.resolve(true); },
-      happyTime: function () {},
-      customEvent: function () {},
-      setDebug: function () {},
-      setPlayerAge: function () {},
-      measure: function () {},
-      shareableURL: function () { return Promise.resolve(location.href); },
-      getURLParam: function (k) { return new URLSearchParams(location.search).get(k); },
-    };
-  }
-  if (!window.CrazyGames) {
-    window.CrazyGames = {
-      SDK: {
-        init: function () { return Promise.resolve(); },
-        ad: {
-          requestAd: function (_type, cb) {
-            if (cb && cb.adStarted) cb.adStarted();
-            if (cb && cb.adFinished) cb.adFinished();
-          },
-          hasAdblock: function () { return Promise.resolve(false); },
-        },
-        game: {
-          gameplayStart: function () {},
-          gameplayStop: function () {},
-          happytime: function () {},
-          loadingStart: function () {},
-          loadingStop: function () {},
-        },
-        user: {
-          getUser: function () { return Promise.resolve(null); },
-        },
-      },
-    };
-  }
-  if (!window.gdsdk) {
-    window.gdsdk = {
-      showAd: function () { return Promise.resolve(); },
-      preloadAd: function () { return Promise.resolve(); },
-    };
-  }
-})();
-`;
-
-const VESPER_LOADER_CSS = `
-.loader-ui :where(*) {
-  all: revert;
-  box-sizing: border-box;
-}
-.loader-ui {
-  --loader-bg: #12111d;
-  --loader-text: #eceaf8;
-  --loader-muted: #9e9bb8;
-  --loader-surface: rgba(255, 255, 255, 0.08);
-  --loader-accent: #c4b5fd;
-  --loader-ease: cubic-bezier(0.16, 1, 0.3, 1);
-}
-html:has(.loader-ui:not([hidden])),
-html:has(.loader-ui:not([hidden])) body {
-  overflow: hidden !important;
-}
-.loader-ui:is(#game-loading, #unity-cdn-loading) {
-  position: fixed;
-  inset: 0;
-  z-index: 2147483647;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  color: var(--loader-text);
-  background: radial-gradient(circle at 55% 35%, var(--loader-bg-top, #221f35) 0%, var(--loader-bg-mid, #171525) 55%, var(--loader-bg-deep, #100f1a) 100%);
-}
-.loader-ui[hidden] {
-  display: none !important;
-}
-.loader-ui .loader {
-  width: min(360px, 100%);
-  padding: 28px 24px;
-  border-radius: 20px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(24, 22, 38, 0.88);
-  text-align: center;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
-}
-.loader-ui .loader[hidden] {
-  display: block !important;
-}
-.loader-ui .loader-cover {
-  width: 112px;
-  height: 112px;
-  margin: 0 auto 18px;
-  border-radius: 20px;
-  overflow: hidden;
-  background: var(--loader-surface);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.4);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  position: relative;
-}
-.loader-ui .loader-initial {
-  font-size: 26px;
-  font-weight: 700;
-  color: var(--loader-accent);
-}
-.loader-ui.loader-has-art .loader-initial {
-  display: none;
-}
-.loader-ui .loader-art {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: none;
-}
-.loader-ui.loader-has-art .loader-art {
-  display: block;
-}
-.loader-ui .loader-title {
-  margin: 0 0 16px;
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--loader-text);
-  line-height: 1.3;
-}
-.loader-ui .loader-progress {
-  margin-bottom: 12px;
-}
-.loader-ui .loader-track {
-  width: 100%;
-  height: 8px;
-  border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.13);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  overflow: hidden;
-  position: relative;
-}
-.loader-ui .loader-fill {
-  height: 100%;
-  width: calc(var(--loader-value, 0) * 100%);
-  min-width: 0%;
-  max-width: 100%;
-  border-radius: 9999px;
-  background: linear-gradient(90deg, var(--loader-accent, #a78bfa), #f3eeff);
-  box-shadow: 0 0 12px var(--loader-glow, rgba(167, 139, 250, 0.55));
-  transition: width 120ms linear;
-}
-.loader-ui[data-state="loading"] .loader-fill,
-.loader-ui[data-state="preparing"] .loader-fill {
-  width: 42% !important;
-  animation: vesper-loader-slide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-@keyframes vesper-loader-slide {
-  0% { transform: translateX(-110%); }
-  100% { transform: translateX(250%); }
-}
-.loader-ui .loader-meta {
-  margin: 8px 0 0;
-  display: flex;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--loader-muted);
-  font-variant-numeric: tabular-nums;
-}
-.loader-ui .loader-line {
-  margin: 0;
-  font-size: 12px;
-  color: var(--loader-muted);
-}
-.loader-ui .loader-detail,
-.loader-ui .loader-reload {
-  display: none;
-}
-.loader-ui[data-state="error"] .loader-detail {
-  display: block;
-  margin: 12px 0 14px;
-  font-size: 12px;
-  color: #fda4af;
-}
-.loader-ui[data-state="error"] .loader-reload {
-  display: inline-block;
-  padding: 8px 16px;
-  border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(255, 255, 255, 0.12);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-`;
-
-const CLEAN_SAVE_SHIM = `
-// Vesper Save Persistence Shim: captures Unity/Emscripten FS & game writers and keeps saves flushed across refreshes
-(function () {
-  if (window.__vesperSaveShimInstalled) return;
-  window.__vesperSaveShimInstalled = true;
-
-  // Match in-game loader theme palette with active Vesper theme
-  function syncLoaderTheme() {
-    try {
-      var bgRaw = localStorage.getItem("vesper.background.v1");
-      var parsed = bgRaw ? JSON.parse(bgRaw) : null;
-      var pid = parsed && parsed.palette ? parsed.palette : "vesper";
-      var map = {
-        vesper: { top: "#221f35", mid: "#171525", deep: "#100f1a", accent: "#a78bfa", glow: "rgba(167,139,250,0.55)" },
-        indigo: { top: "#192544", mid: "#121931", deep: "#0c101f", accent: "#60a5fa", glow: "rgba(96,165,250,0.55)" },
-        rose: { top: "#351d2e", mid: "#22131f", deep: "#130b12", accent: "#f472b6", glow: "rgba(244,114,182,0.55)" },
-        emerald: { top: "#142d2a", mid: "#0f201e", deep: "#091413", accent: "#34d399", glow: "rgba(52,211,153,0.55)" },
-        amber: { top: "#302218", mid: "#1f1611", deep: "#130e0b", accent: "#fbbf24", glow: "rgba(251,191,36,0.55)" },
-        mario: { top: "#3a1820", mid: "#231018", deep: "#130910", accent: "#ef4444", glow: "rgba(239,68,68,0.55)" },
-        sonic: { top: "#162b54", mid: "#0f1d3b", deep: "#081024", accent: "#38bdf8", glow: "rgba(56,189,248,0.55)" },
-        link: { top: "#173324", mid: "#102219", deep: "#09140f", accent: "#22c55e", glow: "rgba(34,197,94,0.55)" },
-        kirby: { top: "#3b1b34", mid: "#261224", deep: "#150a15", accent: "#f472b6", glow: "rgba(244,114,182,0.55)" },
-        pacman: { top: "#222048", mid: "#151432", deep: "#0b0a1c", accent: "#facc15", glow: "rgba(250,204,21,0.55)" }
-      };
-      var pal = map[pid] || map.vesper;
-      var els = document.querySelectorAll("#game-loading, #unity-cdn-loading");
-      for (var i = 0; i < els.length; i++) {
-        els[i].style.setProperty("--loader-bg-top", pal.top);
-        els[i].style.setProperty("--loader-bg-mid", pal.mid);
-        els[i].style.setProperty("--loader-bg-deep", pal.deep);
-        els[i].style.setProperty("--loader-accent", pal.accent);
-        els[i].style.setProperty("--loader-glow", pal.glow);
-      }
-    } catch (_) {}
-  }
-  syncLoaderTheme();
-  document.addEventListener("DOMContentLoaded", syncLoaderTheme);
-
-  try {
-    if (navigator.storage && typeof navigator.storage.persist === "function") {
-      navigator.storage.persist().catch(function () {});
-    }
-  } catch (_) {}
-
-  var capturedUnityInstances = [];
-  function trackUnityInstance(inst) {
-    if (inst && typeof inst === "object" && capturedUnityInstances.indexOf(inst) === -1) {
-      capturedUnityInstances.push(inst);
-    }
-    return inst;
-  }
-
-  function wrapUnityFactory(fn) {
-    if (typeof fn !== "function" || fn.__vesperWrapped) return fn;
-    var wrapped = function () {
-      var res = fn.apply(this, arguments);
-      if (res && typeof res.then === "function") {
-        res.then(trackUnityInstance, function () {});
-      } else {
-        trackUnityInstance(res);
-      }
-      return res;
-    };
-    wrapped.__vesperWrapped = true;
-    return wrapped;
-  }
-
-  function installUnityHook() {
-    try {
-      if (typeof window.createUnityInstance === "function" && !window.createUnityInstance.__vesperWrapped) {
-        window.createUnityInstance = wrapUnityFactory(window.createUnityInstance);
-      }
-    } catch (_) {}
-  }
-
-  installUnityHook();
-  document.addEventListener("load", function (ev) {
-    if (ev.target && ev.target.tagName === "SCRIPT") {
-      installUnityHook();
-    }
-  }, true);
-  window.addEventListener("DOMContentLoaded", installUnityHook);
-  window.addEventListener("load", installUnityHook);
-
-  var syncing = false;
-  function flushAllSaves(source) {
-    var urgent = source === "visibility" || source === "pagehide" || source === "beforeunload" || source === "freeze" || source === "manual" || source === "lifecycle";
-    if (syncing && !urgent) return;
-    syncing = true;
-    var finished = false;
-    var done = function () {
-      if (finished) return;
-      finished = true;
-      syncing = false;
-      try {
-        if (window.parent && window.parent !== window) {
-          window.parent.postMessage(
-            { type: "vesper-save-flushed", ts: Date.now(), source: source || "auto" },
-            window.location.origin
-          );
-        }
-      } catch (_) {}
-    };
-
-    try {
-      if (window.Game && typeof window.Game.WriteSave === "function") {
-        window.Game.WriteSave();
-      }
-    } catch (_) {}
-
-    try {
-      if (window.__gmsSaveAgent && typeof window.__gmsSaveAgent.flush === "function") {
-        window.__gmsSaveAgent.flush();
-      }
-    } catch (_) {}
-
-    try {
-      var fsCandidates = [];
-      var pushFs = function (fs) {
-        if (fs && typeof fs.syncfs === "function" && fsCandidates.indexOf(fs) === -1) {
-          fsCandidates.push(fs);
-        }
-      };
-      pushFs(window.FS);
-      pushFs(window.Module && window.Module.FS);
-      pushFs(window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.FS);
-      pushFs(window.unityGame && window.unityGame.Module && window.unityGame.Module.FS);
-      pushFs(window.gameInstance && window.gameInstance.Module && window.gameInstance.Module.FS);
-      for (var k = 0; k < capturedUnityInstances.length; k++) {
-        var u = capturedUnityInstances[k];
-        pushFs(u && u.Module && u.Module.FS);
-      }
-
-      if (fsCandidates.length > 0) {
-        var pending = fsCandidates.length;
-        for (var i = 0; i < fsCandidates.length; i++) {
-          try {
-            fsCandidates[i].syncfs(false, function () {
-              pending--;
-              if (pending <= 0) done();
-            });
-          } catch (_) {
-            pending--;
-            if (pending <= 0) done();
-          }
-        }
-        setTimeout(done, 450);
-        return;
-      }
-    } catch (_) {}
-
-    done();
-  }
-
-  window.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "hidden") flushAllSaves("visibility");
-  });
-  document.addEventListener("freeze", function () {
-    flushAllSaves("freeze");
-  });
-  window.addEventListener("pagehide", function () {
-    flushAllSaves("pagehide");
-  });
-  window.addEventListener("beforeunload", function () {
-    flushAllSaves("beforeunload");
-  });
-  window.setInterval(function () {
-    if (!document.hidden) flushAllSaves("interval");
-  }, 5000);
-
-  window.addEventListener("message", function (event) {
-    if (event.origin !== window.location.origin) return;
-    if (event.data && event.data.type === "vesper-flush-save") {
-      flushAllSaves(event.data.source || "manual");
-    }
-  });
-})();
-`;
-
-function rewriteGameHtml(html: string): string {
-  const rewritten = html
-    .replace(
-      /https:\/\/cdn\.jsdelivr\.net\/gh\/55gms\/assets@/gi,
-      "/_assets_cdn/",
-    )
-    .replace(
-      /<script\b[^>]*src=["']https:\/\/cdn\.jsdelivr\.net\/gh\/55gms\/gms-ads@[^"']+["'][^>]*>\s*<\/script>/gi,
-      '<script src="/assets/js/sdk-shim.js"></script>',
-    )
-    .replace(
-      /<script\b[^>]*src=["']https:\/\/www\.googletagmanager\.com\/gtag\/js[^"']*["'][^>]*>\s*<\/script>/gi,
-      "",
-    );
-
-  const saveTag = '<script src="/assets/js/save-shim.js"></script>';
-  if (rewritten.includes("/assets/js/save-shim.js")) return rewritten;
-  if (/<\/head>/i.test(rewritten)) {
-    return rewritten.replace(/<\/head>/i, `${saveTag}\n</head>`);
-  }
-  if (/<body[^>]*>/i.test(rewritten)) {
-    return rewritten.replace(/(<body[^>]*>)/i, `$1\n${saveTag}`);
-  }
-  return `${saveTag}\n${rewritten}`;
-}
 
 function isBlockedIp(rawIp: string): boolean {
   let ip = rawIp.trim().toLowerCase();
@@ -1622,18 +202,65 @@ function rewriteLocationAssignments(code: string): string {
 
     if (ch === "`") {
       let j = i + 1;
+      let tplOut = "`";
       while (j < n) {
         if (code[j] === "\\") {
+          tplOut += code.slice(j, j + 2);
           j += 2;
           continue;
         }
+        if (code[j] === "$" && code[j + 1] === "{") {
+          tplOut += "${";
+          let k = j + 2;
+          let depth = 1;
+          while (k < n && depth > 0) {
+            const c = code[k];
+            if (c === "\\") {
+              k += 2;
+              continue;
+            }
+            if (c === '"' || c === "'") {
+              const q = c;
+              k++;
+              while (k < n) {
+                if (code[k] === "\\") {
+                  k += 2;
+                  continue;
+                }
+                if (code[k] === q) {
+                  k++;
+                  break;
+                }
+                k++;
+              }
+              continue;
+            }
+            if (c === "{") depth++;
+            else if (c === "}") {
+              depth--;
+              if (depth === 0) break;
+            }
+            k++;
+          }
+          const inner = code.slice(j + 2, k);
+          tplOut += inner.includes("location") ? rewriteLocationAssignments(inner) : inner;
+          if (k < n && code[k] === "}") {
+            tplOut += "}";
+            j = k + 1;
+          } else {
+            j = k;
+          }
+          continue;
+        }
         if (code[j] === "`") {
+          tplOut += "`";
           j++;
           break;
         }
+        tplOut += code[j];
         j++;
       }
-      out += code.slice(i, j);
+      out += tplOut;
       i = j;
       canStartRegex = false;
       continue;
@@ -1685,45 +312,43 @@ function rewriteLocationAssignments(code: string): string {
       ) {
         const rest = code.slice(j);
         let matchLen = 0;
-        let kind: "" | "href" | "call" = "";
-        if (ident === "window") {
-          const mHref = rest.match(/^\s*\.\s*location\s*\.\s*href\b/);
-          const mCall = rest.match(/^\s*\.\s*location\s*\.\s*(assign|replace)\s*\(/);
-          if (mHref) {
-            const after = rest.slice(mHref[0].length);
-            if (/^\s*=(?![=>])/.test(after)) {
-              matchLen = mHref[0].length;
-              kind = "href";
-            }
+        let replacement = "";
+        let nextCanStartRegex = false;
+        const prefixRe = ident === "window" ? /^\s*\.\s*location\b/ : /^/;
+        const pMatch = rest.match(prefixRe);
+        if (pMatch) {
+          const afterLoc = rest.slice(pMatch[0].length);
+          const mHref = afterLoc.match(/^\s*\.\s*href\b/);
+          const mAssignDir = ident === "window" ? /^\s*=(?![=>])/.test(afterLoc) : false;
+          const mCall = afterLoc.match(/^\s*\.\s*(assign|replace)\s*\(/);
+          const mProp = afterLoc.match(
+            /^\s*\.\s*(href|host|hostname|pathname|search|origin|protocol|port|hash|toString|reload)\b/,
+          );
+          if (mAssignDir) {
+            matchLen = pMatch[0].length;
+            replacement = "window.__vesperHref";
+          } else if (mHref && /^\s*=(?![=>])/.test(afterLoc.slice(mHref[0].length))) {
+            matchLen = pMatch[0].length + mHref[0].length;
+            replacement = "window.__vesperHref";
           } else if (mCall) {
-            matchLen = mCall[0].length;
-            kind = "call";
-          }
-        } else {
-          const mHref = rest.match(/^\s*\.\s*href\b/);
-          const mCall = rest.match(/^\s*\.\s*(assign|replace)\s*\(/);
-          if (mHref) {
-            const after = rest.slice(mHref[0].length);
-            if (/^\s*=(?![=>])/.test(after)) {
-              matchLen = mHref[0].length;
-              kind = "href";
+            matchLen = pMatch[0].length + mCall[0].length;
+            replacement = "window.__vesperGo(";
+            nextCanStartRegex = true;
+          } else if (mProp) {
+            const propName = mProp[1];
+            const afterProp = afterLoc.slice(mProp[0].length);
+            const isWrite = /^\s*=(?![=>])/.test(afterProp);
+            if (!isWrite) {
+              matchLen = pMatch[0].length + mProp[0].length;
+              replacement = `window.__vesperLoc.${propName}`;
             }
-          } else if (mCall) {
-            matchLen = mCall[0].length;
-            kind = "call";
           }
         }
 
-        if (kind === "href") {
-          out += "window.__vesperHref";
+        if (replacement) {
+          out += replacement;
           i = j + matchLen;
-          canStartRegex = false;
-          continue;
-        }
-        if (kind === "call") {
-          out += "window.__vesperGo(";
-          i = j + matchLen;
-          canStartRegex = true;
+          canStartRegex = nextCanStartRegex;
           continue;
         }
       }
@@ -1898,6 +523,29 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
       set: function (val) { window.__vesperGo(String(val == null ? "" : val)); return val; }
     });
   } catch (e) {}
+  var __vesperLoc = {
+    href: BASE_URL, origin: "", protocol: "https:", host: "", hostname: "", port: "", pathname: "/", search: "", hash: "",
+    assign: function (u) { window.__vesperGo(String(u == null ? "" : u)); },
+    replace: function (u) { window.__vesperGo(String(u == null ? "" : u)); },
+    reload: function () { window.__vesperGo(BASE_URL); },
+    toString: function () { return BASE_URL; }
+  };
+  function syncVesperLoc() {
+    try {
+      var u = new URL(BASE_URL);
+      __vesperLoc.href = u.href;
+      __vesperLoc.origin = u.origin;
+      __vesperLoc.protocol = u.protocol;
+      __vesperLoc.host = u.host;
+      __vesperLoc.hostname = u.hostname;
+      __vesperLoc.port = u.port;
+      __vesperLoc.pathname = u.pathname;
+      __vesperLoc.search = u.search;
+      __vesperLoc.hash = u.hash;
+    } catch (e) {}
+  }
+  syncVesperLoc();
+  window.__vesperLoc = __vesperLoc;
   function rewriteSrcset(val) {
     if (!val || typeof val !== "string") return val;
     return val.split(",").map(function (part) {
@@ -1955,6 +603,7 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
     history.pushState = function (s, t, u) {
       if (typeof u === "string") {
         BASE_URL = toAbs(u);
+        syncVesperLoc();
         try { window.parent.postMessage({ type: "vesper-proxy-nav", url: BASE_URL, title: document.title || "" }, "*"); } catch (e) {}
       }
       try { return origPush(s, t, toProxied(typeof u === "string" ? u : BASE_URL)); } catch (e) {}
@@ -1962,6 +611,7 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
     history.replaceState = function (s, t, u) {
       if (typeof u === "string") {
         BASE_URL = toAbs(u);
+        syncVesperLoc();
         try { window.parent.postMessage({ type: "vesper-proxy-nav", url: BASE_URL, title: document.title || "" }, "*"); } catch (e) {}
       }
       try { return origReplace(s, t, toProxied(typeof u === "string" ? u : BASE_URL)); } catch (e) {}
@@ -1970,18 +620,21 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
 
   // Intercept dynamic element URL setters (script.src, img.src, link.href, iframe.src, setAttribute)
   try {
-    function patchUrlProp(Proto, prop) {
+    function patchUrlProp(Proto, prop, unwrapOnGet) {
       if (!Proto) return;
       var desc = Object.getOwnPropertyDescriptor(Proto, prop);
       if (!desc || !desc.set || !desc.get) return;
       Object.defineProperty(Proto, prop, {
         configurable: true,
         enumerable: desc.enumerable,
-        get: function () { return desc.get.call(this); },
+        get: function () {
+          var v = desc.get.call(this);
+          return unwrapOnGet && typeof v === "string" && v.indexOf("/api/proxy?") !== -1 ? unwrapProxyUrl(v) : v;
+        },
         set: function (val) { return desc.set.call(this, typeof val === "string" ? toProxied(val) : val); }
       });
     }
-    patchUrlProp(window.HTMLScriptElement && HTMLScriptElement.prototype, "src");
+    patchUrlProp(window.HTMLScriptElement && HTMLScriptElement.prototype, "src", true);
     patchUrlProp(window.HTMLImageElement && HTMLImageElement.prototype, "src");
     patchUrlProp(window.HTMLIFrameElement && HTMLIFrameElement.prototype, "src");
     patchUrlProp(window.HTMLSourceElement && HTMLSourceElement.prototype, "src");
@@ -2433,24 +1086,6 @@ export function createApp() {
   // 1. Arcade & Proxy API Routes
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({ ok: true, runtime: IS_VERCEL ? "vercel" : "node" });
-  });
-
-  app.get("/api/game-cover/:slug.svg", (req: Request, res: Response) => {
-    const rawSlug = String(req.params.slug || "game").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80) || "game";
-    const title = typeof req.query.t === "string" && req.query.t.trim()
-      ? req.query.t.trim().slice(0, 80)
-      : rawSlug.replace(/-/g, " ");
-    const category = typeof req.query.c === "string" && req.query.c.trim()
-      ? req.query.c.trim().slice(0, 40)
-      : "Arcade Classic";
-    const badge = typeof req.query.b === "string" && req.query.b.trim()
-      ? req.query.b.trim().slice(0, 12)
-      : "ARCADE";
-
-    const svg = renderGameCoverSvg({ slug: rawSlug, title, category, badge });
-    res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=86400");
-    return res.status(200).send(svg);
   });
 
   app.get("/api/proxy/info", (_req: Request, res: Response) => {
@@ -4230,403 +2865,8 @@ export function createApp() {
     res.json({ token: null, handle: "Guest" });
   });
 
-  app.get("/api/games", async (req: Request, res: Response) => {
-    try {
-      const games = await getCatalog();
-      const hostedGames = games.filter((g) => !g.isExternal);
-
-      const categoryCounts = new Map<string, number>();
-      for (const g of hostedGames) {
-        categoryCounts.set(g.category, (categoryCounts.get(g.category) || 0) + 1);
-      }
-
-      const orderedCategories = [
-        "All",
-        "Action & Arcade",
-        "Platformer & Runner",
-        "Racing & Driving",
-        "Sports",
-        "Puzzle & Strategy",
-        "Shooter & Combat",
-        "Simulation & Idle",
-      ];
-
-      const categories = orderedCategories.map((name) => ({
-        name,
-        count:
-          name === "All" ? hostedGames.length : categoryCounts.get(name) || 0,
-      }));
-
-      const q = String(req.query.q || "").trim().toLowerCase();
-      const category = String(req.query.category || "All");
-      const includeExternal = req.query.includeExternal === "1";
-
-      let filtered = includeExternal ? games : hostedGames;
-      if (category && category !== "All") {
-        filtered = filtered.filter((g) => g.category === category);
-      }
-      if (q) {
-        filtered = filtered.filter(
-          (g) =>
-            g.name.toLowerCase().includes(q) ||
-            g.slug.replace(/-/g, " ").toLowerCase().includes(q),
-        );
-      }
-
-      res.json({
-        games: filtered,
-        total: games.length,
-        hostedCount: hostedGames.length,
-        categories,
-        sourceRepo: "catalog",
-      });
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Failed to load catalog";
-      res.status(502).json({ error: message });
-    }
-  });
-
-  app.get("/api/games/:slug", async (req: Request, res: Response) => {
-    try {
-      const games = await getCatalog();
-      const game = games.find((g) => g.slug === req.params.slug);
-      if (!game) {
-        return res.status(404).json({ error: "Game not found" });
-      }
-      const related = games
-        .filter(
-          (g) =>
-            !g.isExternal &&
-            g.slug !== game.slug &&
-            g.category === game.category,
-        )
-        .slice(0, 6);
-      res.json({ game, related });
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Failed to load game";
-      res.status(502).json({ error: message });
-    }
-  });
-
-  app.post("/api/games/:slug/play", async (req: Request, res: Response) => {
-    const slug = String(req.params.slug || "");
-    if (!slug) return res.status(400).json({ error: "Missing slug" });
-    playStats[slug] = (playStats[slug] || 0) + 1;
-    savePlayStats();
-    res.json({ slug, plays: playStats[slug] });
-  });
-
-  // 2. Same-origin Game Assets CDN Proxy
-  app.use(
-    "/_assets_cdn",
-    async (req: Request, res: Response, next: NextFunction) => {
-      if (req.method !== "GET" && req.method !== "HEAD") return next();
-      const rel = req.path.replace(/^\/+/, "");
-      if (!rel || rel.includes("..")) return next();
-      const slashIdx = rel.indexOf("/");
-      if (slashIdx <= 0) return next();
-
-      const commit = rel.slice(0, slashIdx);
-      const filePath = rel.slice(slashIdx + 1);
-      const mime = getMimeType(filePath);
-
-      const mirrors = [
-        `https://cdn.jsdelivr.net/gh/55gms/assets@${commit}/${filePath}`,
-        `https://fastly.jsdelivr.net/gh/55gms/assets@${commit}/${filePath}`,
-        `https://gcore.jsdelivr.net/gh/55gms/assets@${commit}/${filePath}`,
-        `https://raw.githubusercontent.com/55gms/assets/${commit}/${filePath}`,
-      ];
-
-      for (const target of mirrors) {
-        const ok = await streamUpstream(target, req, res, mime);
-        if (ok) return;
-        if (res.headersSent) return;
-      }
-      next();
-    },
-  );
-
-  // 3. Core Game Hosting Routes (/misc/*, /assets/*, /img/*)
-  app.get("/assets/json/load/g.json", async (_req: Request, res: Response) => {
-    try {
-      const raw = await getRawCatalog();
-      const rewritten = raw.map((item) => ({
-        ...item,
-        image:
-          typeof item.image === "string"
-            ? item.image.replace(
-                /^https:\/\/cdn\.jsdelivr\.net\/gh\/55gms\/assets@/i,
-                "/_assets_cdn/",
-              )
-            : item.image,
-      }));
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.setHeader("Cache-Control", "public, max-age=300");
-      res.json(rewritten);
-    } catch {
-      res.status(502).json({ error: "Catalog unavailable" });
-    }
-  });
-
-  app.get("/assets/js/script.js", (_req: Request, res: Response) => {
-    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=3600");
-    res.send(CLEAN_SCRIPT_JS_SHIM);
-  });
-
-  app.get("/assets/js/ad.js", (_req: Request, res: Response) => {
-    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=3600");
-    res.send(CLEAN_AD_JS_SHIM);
-  });
-
-  app.get("/assets/js/sdk-shim.js", (_req: Request, res: Response) => {
-    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=3600");
-    res.send(CLEAN_SDK_SHIM);
-  });
-
-  app.get("/assets/js/save-shim.js", (_req: Request, res: Response) => {
-    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=3600");
-    res.send(CLEAN_SAVE_SHIM);
-  });
-
-  app.get("/assets/css/loader-ui.css", (_req: Request, res: Response) => {
-    res.setHeader("Content-Type", "text/css; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=3600");
-    res.send(VESPER_LOADER_CSS);
-  });
-
-  app.use("/assets", async (req: Request, res: Response, next: NextFunction) => {
-    if (req.method !== "GET" && req.method !== "HEAD") return next();
-    const rel = req.path.replace(/^\/+/, "");
-    if (!rel || rel.includes("..")) return next();
-
-    if (isProduction && !IS_VERCEL) {
-      const localDistAsset = path.join(distDir, "assets", rel);
-      if (
-        fs.existsSync(localDistAsset) &&
-        fs.statSync(localDistAsset).isFile()
-      ) {
-        return next();
-      }
-    }
-
-    const mime = getMimeType(rel);
-    if (
-      mime.startsWith("text/") ||
-      mime.includes("javascript") ||
-      mime.includes("json")
-    ) {
-      const fetched = await fetchRepoText(`assets/${rel}`, mime);
-      if (fetched) {
-        res.setHeader("Content-Type", fetched.contentType);
-        res.setHeader("Cache-Control", "public, max-age=3600");
-        return res.status(200).send(fetched.body);
-      }
-      return next();
-    }
-
-    const ok = await streamUpstream(
-      `${REPO_RAW_BASE}/assets/${rel}`,
-      req,
-      res,
-      mime,
-    );
-    if (!ok && !res.headersSent) next();
-  });
-
-  app.use("/img", async (req: Request, res: Response, next: NextFunction) => {
-    if (req.method !== "GET" && req.method !== "HEAD") return next();
-    const rel = req.path.replace(/^\/+/, "");
-    if (!rel || rel.includes("..")) return next();
-
-    const ok = await streamUpstream(
-      `${REPO_RAW_BASE}/img/${rel}`,
-      req,
-      res,
-      getMimeType(rel),
-    );
-    if (!ok && !res.headersSent) next();
-  });
-
-  // Same-origin Flash Ruffle SWF Wrapper Player
-  app.get("/api/flash-player", (req: Request, res: Response) => {
-    const rawSrc = typeof req.query.src === "string" ? req.query.src.trim() : "";
-    const rawTitle =
-      typeof req.query.title === "string" ? req.query.title.trim().slice(0, 80) : "Flash Game";
-    const allowedPrefix =
-      rawSrc.startsWith("/_flash/") ||
-      rawSrc.startsWith("/_ellieeet/") ||
-      rawSrc.startsWith("/_chilibowl/") ||
-      rawSrc.startsWith("/misc/");
-    if (!allowedPrefix || rawSrc.includes("..") || /["'<>\\]/.test(rawSrc)) {
-      return res.status(400).send("Invalid Flash game source.");
-    }
-    const safeTitle = rawTitle
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-    const safeJsonSrc = JSON.stringify(rawSrc);
-
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=3600");
-    return res.send(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-  <title>${safeTitle}</title>
-  <style>
-    html, body, #stage { margin: 0; padding: 0; width: 100%; height: 100%; background: #09080f; overflow: hidden; display: flex; align-items: center; justify-content: center; }
-    ruffle-player, ruffle-embed { width: 100% !important; height: 100% !important; display: block; }
-  </style>
-  <script src="/assets/js/save-shim.js"></script>
-</head>
-<body>
-  <div id="stage"></div>
-  <script src="https://cdn.jsdelivr.net/npm/@ruffle-rs/ruffle"></script>
-  <script>
-    window.RufflePlayer = window.RufflePlayer || {};
-    window.RufflePlayer.config = { autoplay: "on", unmuteOverlay: "hidden", backgroundColor: "#09080f", letterbox: "on" };
-    window.addEventListener("load", function () {
-      var ruffle = window.RufflePlayer.newest();
-      var player = ruffle.createPlayer();
-      document.getElementById("stage").appendChild(player);
-      player.load(${safeJsonSrc});
-    });
-  </script>
-</body>
-</html>`);
-  });
-
-  // Helper to serve repo HTML or stream assets from jsDelivr + raw.githubusercontent mirrors
-  async function serveRepoProxyAsset(
-    repoSlug: string,
-    branch: string,
-    relPath: string,
-    req: Request,
-    res: Response,
-    htmlTransform?: (html: string) => string,
-  ): Promise<boolean> {
-    const cleanRel = relPath.replace(/^\/+/, "");
-    const mirrors = [
-      `https://cdn.jsdelivr.net/gh/${repoSlug}@${branch}/${cleanRel}`,
-      `https://fastly.jsdelivr.net/gh/${repoSlug}@${branch}/${cleanRel}`,
-      `https://gcore.jsdelivr.net/gh/${repoSlug}@${branch}/${cleanRel}`,
-      `https://raw.githubusercontent.com/${repoSlug}/${branch}/${cleanRel}`,
-    ];
-    const isHtml = /\.html?$/i.test(cleanRel);
-    if (isHtml) {
-      for (const mirrorUrl of mirrors) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 12_000);
-        try {
-          const upstream = await fetch(mirrorUrl, { signal: controller.signal });
-          clearTimeout(timer);
-          if (!upstream.ok) continue;
-          const body = await upstream.text();
-          const finalHtml = rewriteGameHtml(htmlTransform ? htmlTransform(body) : body);
-          res.setHeader("Content-Type", "text/html; charset=utf-8");
-          res.setHeader("Cache-Control", "public, max-age=600");
-          res.status(200).send(finalHtml);
-          return true;
-        } catch {
-          clearTimeout(timer);
-        }
-      }
-      return false;
-    }
-
-    const mime = getMimeType(cleanRel);
-    for (const mirrorUrl of mirrors) {
-      const ok = await streamUpstream(mirrorUrl, req, res, mime);
-      if (ok) return true;
-      if (res.headersSent) return true;
-    }
-    return false;
-  }
-
-  // 3b. CBGamesdev/chilibowlflash Game Proxy
-  app.use("/_chilibowl", async (req: Request, res: Response, next: NextFunction) => {
-    if (req.method !== "GET" && req.method !== "HEAD") return next();
-    let rel = req.path.replace(/^\/+/, "");
-    if (!rel || rel.includes("..")) return next();
-    if (rel.endsWith("/")) rel += "index.html";
-    if (!path.extname(rel)) rel += "/index.html";
-    if (rel.endsWith("ruffle.js")) {
-      return res.redirect(302, "https://cdn.jsdelivr.net/npm/@ruffle-rs/ruffle");
-    }
-
-    const ok = await serveRepoProxyAsset("CBGamesdev/chilibowlflash", "main", rel, req, res, (html) =>
-      html.replace(/<script\b[^>]*googlesyndication[^>]*>[\s\S]*?<\/script>/gi, ""),
-    );
-    if (!ok && !res.headersSent) next();
-  });
-
-  // 3d. Steve-Tech/Offline-Flash-Games SWF Proxy
-  app.use("/_flash", async (req: Request, res: Response, next: NextFunction) => {
-    if (req.method !== "GET" && req.method !== "HEAD") return next();
-    const rel = req.path.replace(/^\/+/, "");
-    if (!rel || rel.includes("..")) return next();
-    const ok = await serveRepoProxyAsset(
-      "Steve-Tech/Offline-Flash-Games",
-      "master",
-      `flash/games/${rel}`,
-      req,
-      res,
-    );
-    if (!ok && !res.headersSent) next();
-  });
-
-  // 3e. ellieeet123/ellieeet123.github.io Proxy
-  app.use("/_ellieeet", async (req: Request, res: Response, next: NextFunction) => {
-    if (req.method !== "GET" && req.method !== "HEAD") return next();
-    const rel = req.path.replace(/^\/+/, "");
-    if (!rel || rel.includes("..")) return next();
-    const ok = await serveRepoProxyAsset("ellieeet123/ellieeet123.github.io", "main", rel, req, res);
-    if (!ok && !res.headersSent) next();
-  });
-
-  app.use("/misc", async (req: Request, res: Response, next: NextFunction) => {
-    if (req.method !== "GET" && req.method !== "HEAD") return next();
-    let rel = req.path.replace(/^\/+/, "");
-    if (!rel || rel.includes("..")) return next();
-    if (rel.endsWith("/")) rel += "index.html";
-    if (!path.extname(rel)) rel += "/index.html";
-
-    const isHtml = /\.html?$/i.test(rel);
-    if (isHtml) {
-      const htmlAsset = await fetchRepoText(
-        `misc/${rel}`,
-        "text/html; charset=utf-8",
-      );
-      if (!htmlAsset) {
-        return res.status(404).send("Game entry not found.");
-      }
-      res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.setHeader("Cache-Control", "public, max-age=600");
-      return res.status(200).send(rewriteGameHtml(htmlAsset.body));
-    }
-
-    const mime = getMimeType(rel);
-    const cdnMirrors = [
-      `${ASSETS_CDN_BASE}${rel}`,
-      `https://fastly.jsdelivr.net/gh/55gms/assets@613e64206592aeed6abb31dac727edbc99fd263e/misc/${rel}`,
-      `https://gcore.jsdelivr.net/gh/55gms/assets@613e64206592aeed6abb31dac727edbc99fd263e/misc/${rel}`,
-      `https://raw.githubusercontent.com/55gms/assets/613e64206592aeed6abb31dac727edbc99fd263e/misc/${rel}`,
-      `${REPO_RAW_BASE}/misc/${rel}`,
-    ];
-    for (const mirrorUrl of cdnMirrors) {
-      const ok = await streamUpstream(mirrorUrl, req, res, mime);
-      if (ok) return;
-      if (res.headersSent) return;
-    }
-    if (!res.headersSent) next();
-  });
+  // 2. Game Catalog, Cover Art, Shims & Hosting Routes (modularized under api/_games/)
+  registerGameRoutes(app, { isProduction, distDir });
 
   app.use(
     (err: unknown, _req: Request, res: Response, _next: NextFunction) => {

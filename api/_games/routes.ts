@@ -1,0 +1,427 @@
+import type { Express, NextFunction, Request, Response } from "express";
+import fs from "node:fs";
+import path from "node:path";
+import { getCatalog, getCategoryCounts, getRawCatalog, recordGamePlay } from "./catalog.ts";
+import { renderGameCoverSvg } from "./covers.ts";
+import {
+  CLEAN_AD_JS_SHIM,
+  CLEAN_SAVE_SHIM,
+  CLEAN_SCRIPT_JS_SHIM,
+  CLEAN_SDK_SHIM,
+  VESPER_LOADER_CSS,
+  rewriteGameHtml,
+} from "./shims.ts";
+import {
+  ASSETS_CDN_BASE,
+  IS_VERCEL,
+  REPO_RAW_BASE,
+  fetchRepoText,
+  getMimeType,
+  streamUpstream,
+} from "./upstream.ts";
+
+async function serveRepoProxyAsset(
+  repoSlug: string,
+  branch: string,
+  relPath: string,
+  req: Request,
+  res: Response,
+  htmlTransform?: (html: string) => string,
+): Promise<boolean> {
+  const cleanRel = relPath.replace(/^\/+/, "");
+  const mirrors = [
+    `https://cdn.jsdelivr.net/gh/${repoSlug}@${branch}/${cleanRel}`,
+    `https://fastly.jsdelivr.net/gh/${repoSlug}@${branch}/${cleanRel}`,
+    `https://gcore.jsdelivr.net/gh/${repoSlug}@${branch}/${cleanRel}`,
+    `https://raw.githubusercontent.com/${repoSlug}/${branch}/${cleanRel}`,
+  ];
+  const isHtml = /\.html?$/i.test(cleanRel);
+  if (isHtml) {
+    for (const mirrorUrl of mirrors) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12_000);
+      try {
+        const upstream = await fetch(mirrorUrl, { signal: controller.signal });
+        clearTimeout(timer);
+        if (!upstream.ok) continue;
+        const body = await upstream.text();
+        const finalHtml = rewriteGameHtml(htmlTransform ? htmlTransform(body) : body);
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.setHeader("Cache-Control", "public, max-age=600");
+        res.status(200).send(finalHtml);
+        return true;
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+    return false;
+  }
+
+  const mime = getMimeType(cleanRel);
+  for (const mirrorUrl of mirrors) {
+    const ok = await streamUpstream(mirrorUrl, req, res, mime);
+    if (ok) return true;
+    if (res.headersSent) return true;
+  }
+  return false;
+}
+
+export function registerGameRoutes(
+  app: Express,
+  options: { isProduction: boolean; distDir: string },
+) {
+  const { isProduction, distDir } = options;
+
+  app.get("/api/game-cover/:slug.svg", (req: Request, res: Response) => {
+    const rawSlug =
+      String(req.params.slug || "game")
+        .replace(/[^a-zA-Z0-9_-]/g, "")
+        .slice(0, 80) || "game";
+    const title =
+      typeof req.query.t === "string" && req.query.t.trim()
+        ? req.query.t.trim().slice(0, 80)
+        : rawSlug.replace(/-/g, " ");
+    const category =
+      typeof req.query.c === "string" && req.query.c.trim()
+        ? req.query.c.trim().slice(0, 40)
+        : "Arcade Classic";
+    const badge =
+      typeof req.query.b === "string" && req.query.b.trim()
+        ? req.query.b.trim().slice(0, 12)
+        : "ARCADE";
+
+    const svg = renderGameCoverSvg({ slug: rawSlug, title, category, badge });
+    res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    return res.status(200).send(svg);
+  });
+
+  app.get("/api/games", async (req: Request, res: Response) => {
+    try {
+      const games = await getCatalog();
+      const hostedGames = games.filter((g) => !g.isExternal);
+      const categories = getCategoryCounts(hostedGames);
+
+      const q = String(req.query.q || "").trim().toLowerCase();
+      const category = String(req.query.category || "All");
+      const includeExternal = req.query.includeExternal === "1";
+
+      let filtered = includeExternal ? games : hostedGames;
+      if (category && category !== "All") {
+        filtered = filtered.filter((g) => g.category === category);
+      }
+      if (q) {
+        filtered = filtered.filter(
+          (g) =>
+            g.name.toLowerCase().includes(q) ||
+            g.slug.replace(/-/g, " ").toLowerCase().includes(q),
+        );
+      }
+
+      res.json({
+        games: filtered,
+        total: games.length,
+        hostedCount: hostedGames.length,
+        categories,
+        sourceRepo: "catalog",
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Failed to load catalog";
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.get("/api/games/:slug", async (req: Request, res: Response) => {
+    try {
+      const games = await getCatalog();
+      const game = games.find((g) => g.slug === req.params.slug);
+      if (!game) {
+        return res.status(404).json({ error: "Game not found" });
+      }
+      const related = games
+        .filter(
+          (g) =>
+            !g.isExternal &&
+            g.slug !== game.slug &&
+            g.category === game.category,
+        )
+        .slice(0, 6);
+      res.json({ game, related });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Failed to load game";
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.post("/api/games/:slug/play", async (req: Request, res: Response) => {
+    const slug = String(req.params.slug || "");
+    if (!slug) return res.status(400).json({ error: "Missing slug" });
+    const plays = recordGamePlay(slug);
+    res.json({ slug, plays });
+  });
+
+  // Same-origin Game Assets CDN Proxy
+  app.use(
+    "/_assets_cdn",
+    async (req: Request, res: Response, next: NextFunction) => {
+      if (req.method !== "GET" && req.method !== "HEAD") return next();
+      const rel = req.path.replace(/^\/+/, "");
+      if (!rel || rel.includes("..")) return next();
+      const slashIdx = rel.indexOf("/");
+      if (slashIdx <= 0) return next();
+
+      const commit = rel.slice(0, slashIdx);
+      const filePath = rel.slice(slashIdx + 1);
+      const mime = getMimeType(filePath);
+
+      const mirrors = [
+        `https://cdn.jsdelivr.net/gh/55gms/assets@${commit}/${filePath}`,
+        `https://fastly.jsdelivr.net/gh/55gms/assets@${commit}/${filePath}`,
+        `https://gcore.jsdelivr.net/gh/55gms/assets@${commit}/${filePath}`,
+        `https://raw.githubusercontent.com/55gms/assets/${commit}/${filePath}`,
+      ];
+
+      for (const target of mirrors) {
+        const ok = await streamUpstream(target, req, res, mime);
+        if (ok) return;
+        if (res.headersSent) return;
+      }
+      next();
+    },
+  );
+
+  // Core Game Hosting Routes (/misc/*, /assets/*, /img/*)
+  app.get("/assets/json/load/g.json", async (_req: Request, res: Response) => {
+    try {
+      const raw = await getRawCatalog();
+      const rewritten = raw.map((item) => ({
+        ...item,
+        image:
+          typeof item.image === "string"
+            ? item.image.replace(
+                /^https:\/\/cdn\.jsdelivr\.net\/gh\/55gms\/assets@/i,
+                "/_assets_cdn/",
+              )
+            : item.image,
+      }));
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      res.json(rewritten);
+    } catch {
+      res.status(502).json({ error: "Catalog unavailable" });
+    }
+  });
+
+  app.get("/assets/js/script.js", (_req: Request, res: Response) => {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.send(CLEAN_SCRIPT_JS_SHIM);
+  });
+
+  app.get("/assets/js/ad.js", (_req: Request, res: Response) => {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.send(CLEAN_AD_JS_SHIM);
+  });
+
+  app.get("/assets/js/sdk-shim.js", (_req: Request, res: Response) => {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.send(CLEAN_SDK_SHIM);
+  });
+
+  app.get("/assets/js/save-shim.js", (_req: Request, res: Response) => {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.send(CLEAN_SAVE_SHIM);
+  });
+
+  app.get("/assets/css/loader-ui.css", (_req: Request, res: Response) => {
+    res.setHeader("Content-Type", "text/css; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.send(VESPER_LOADER_CSS);
+  });
+
+  app.use("/assets", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    const rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+
+    if (isProduction && !IS_VERCEL) {
+      const localDistAsset = path.join(distDir, "assets", rel);
+      if (
+        fs.existsSync(localDistAsset) &&
+        fs.statSync(localDistAsset).isFile()
+      ) {
+        return next();
+      }
+    }
+
+    const mime = getMimeType(rel);
+    if (
+      mime.startsWith("text/") ||
+      mime.includes("javascript") ||
+      mime.includes("json")
+    ) {
+      const fetched = await fetchRepoText(`assets/${rel}`, mime);
+      if (fetched) {
+        res.setHeader("Content-Type", fetched.contentType);
+        res.setHeader("Cache-Control", "public, max-age=3600");
+        return res.status(200).send(fetched.body);
+      }
+      return next();
+    }
+
+    const ok = await streamUpstream(
+      `${REPO_RAW_BASE}/assets/${rel}`,
+      req,
+      res,
+      mime,
+    );
+    if (!ok && !res.headersSent) next();
+  });
+
+  app.use("/img", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    const rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+
+    const ok = await streamUpstream(
+      `${REPO_RAW_BASE}/img/${rel}`,
+      req,
+      res,
+      getMimeType(rel),
+    );
+    if (!ok && !res.headersSent) next();
+  });
+
+  // Same-origin Flash Ruffle SWF Wrapper Player
+  app.get("/api/flash-player", (req: Request, res: Response) => {
+    const rawSrc = typeof req.query.src === "string" ? req.query.src.trim() : "";
+    const rawTitle =
+      typeof req.query.title === "string" ? req.query.title.trim().slice(0, 80) : "Flash Game";
+    const allowedPrefix =
+      rawSrc.startsWith("/_flash/") ||
+      rawSrc.startsWith("/_ellieeet/") ||
+      rawSrc.startsWith("/_chilibowl/") ||
+      rawSrc.startsWith("/misc/");
+    if (!allowedPrefix || rawSrc.includes("..") || /["'<>\\]/.test(rawSrc)) {
+      return res.status(400).send("Invalid Flash game source.");
+    }
+    const safeTitle = rawTitle
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+    const safeJsonSrc = JSON.stringify(rawSrc);
+
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>${safeTitle}</title>
+  <style>
+    html, body, #stage { margin: 0; padding: 0; width: 100%; height: 100%; background: #09080f; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+    ruffle-player, ruffle-embed { width: 100% !important; height: 100% !important; display: block; }
+  </style>
+  <script src="/assets/js/save-shim.js"></script>
+</head>
+<body>
+  <div id="stage"></div>
+  <script src="https://cdn.jsdelivr.net/npm/@ruffle-rs/ruffle"></script>
+  <script>
+    window.RufflePlayer = window.RufflePlayer || {};
+    window.RufflePlayer.config = { autoplay: "on", unmuteOverlay: "hidden", backgroundColor: "#09080f", letterbox: "on" };
+    window.addEventListener("load", function () {
+      var ruffle = window.RufflePlayer.newest();
+      var player = ruffle.createPlayer();
+      document.getElementById("stage").appendChild(player);
+      player.load(${safeJsonSrc});
+    });
+  </script>
+</body>
+</html>`);
+  });
+
+  // CBGamesdev/chilibowlflash Game Proxy
+  app.use("/_chilibowl", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    let rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+    if (rel.endsWith("/")) rel += "index.html";
+    if (!path.extname(rel)) rel += "/index.html";
+    if (rel.endsWith("ruffle.js")) {
+      return res.redirect(302, "https://cdn.jsdelivr.net/npm/@ruffle-rs/ruffle");
+    }
+
+    const ok = await serveRepoProxyAsset("CBGamesdev/chilibowlflash", "main", rel, req, res, (html) =>
+      html.replace(/<script\b[^>]*googlesyndication[^>]*>[\s\S]*?<\/script>/gi, ""),
+    );
+    if (!ok && !res.headersSent) next();
+  });
+
+  // Steve-Tech/Offline-Flash-Games SWF Proxy
+  app.use("/_flash", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    const rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+    const ok = await serveRepoProxyAsset(
+      "Steve-Tech/Offline-Flash-Games",
+      "master",
+      `flash/games/${rel}`,
+      req,
+      res,
+    );
+    if (!ok && !res.headersSent) next();
+  });
+
+  // ellieeet123/ellieeet123.github.io Proxy
+  app.use("/_ellieeet", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    const rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+    const ok = await serveRepoProxyAsset("ellieeet123/ellieeet123.github.io", "main", rel, req, res);
+    if (!ok && !res.headersSent) next();
+  });
+
+  app.use("/misc", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    let rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+    if (rel.endsWith("/")) rel += "index.html";
+    if (!path.extname(rel)) rel += "/index.html";
+
+    const isHtml = /\.html?$/i.test(rel);
+    if (isHtml) {
+      const htmlAsset = await fetchRepoText(
+        `misc/${rel}`,
+        "text/html; charset=utf-8",
+      );
+      if (!htmlAsset) {
+        return res.status(404).send("Game entry not found.");
+      }
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=600");
+      return res.status(200).send(rewriteGameHtml(htmlAsset.body));
+    }
+
+    const mime = getMimeType(rel);
+    const cdnMirrors = [
+      `${ASSETS_CDN_BASE}${rel}`,
+      `https://fastly.jsdelivr.net/gh/55gms/assets@613e64206592aeed6abb31dac727edbc99fd263e/misc/${rel}`,
+      `https://gcore.jsdelivr.net/gh/55gms/assets@613e64206592aeed6abb31dac727edbc99fd263e/misc/${rel}`,
+      `https://raw.githubusercontent.com/55gms/assets/613e64206592aeed6abb31dac727edbc99fd263e/misc/${rel}`,
+      `${REPO_RAW_BASE}/misc/${rel}`,
+    ];
+    for (const mirrorUrl of cdnMirrors) {
+      const ok = await streamUpstream(mirrorUrl, req, res, mime);
+      if (ok) return;
+      if (res.headersSent) return;
+    }
+    if (!res.headersSent) next();
+  });
+}

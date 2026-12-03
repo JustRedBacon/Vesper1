@@ -52,10 +52,17 @@ function parseContentDispositionFilename(disposition: string): string {
   return bareMatch?.[1]?.replace(/["']/g, '').trim() || '';
 }
 
+export interface ProxyStorageSeed {
+  local?: Record<string, string>;
+  session?: Record<string, string>;
+}
+
 export interface ProxyRequestOptions {
   method?: 'GET' | 'POST';
   body?: string | null;
   contentType?: string;
+  proxySessionId?: string;
+  initialStorage?: ProxyStorageSeed;
 }
 
 export interface ProxyServerInfo {
@@ -218,7 +225,11 @@ function getHeaderValue(headers: [string, string][], key: string): string {
   return match ? match[1] : '';
 }
 
-function toSubresourceProxy(rawTarget: string, base: URL): string {
+function toSubresourceProxy(
+  rawTarget: string,
+  base: URL,
+  proxySessionId = '',
+): string {
   const trimmed = rawTarget.trim();
   if (
     !trimmed ||
@@ -232,7 +243,8 @@ function toSubresourceProxy(rawTarget: string, base: URL): string {
     if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
       return trimmed;
     }
-    return `${window.location.origin}/api/proxy?url=${encodeURIComponent(resolved.href)}`;
+    const psSuffix = proxySessionId ? `&ps=${encodeURIComponent(proxySessionId)}` : '';
+    return `${window.location.origin}/api/proxy?url=${encodeURIComponent(resolved.href)}${psSuffix}`;
   } catch {
     return trimmed;
   }
@@ -261,13 +273,21 @@ function rewriteEpoxyLocationAssignments(code: string): string {
     /\b(?:var|let|const)\s+location\b|\bfunction\s*[a-zA-Z0-9_$]*\s*\([^)]*\blocation\b/.test(
       code,
     );
-  let out = '';
+  const hasLocalDocumentShadow =
+    /\b(?:var|let|const)\s+document\b|\bfunction\s*[a-zA-Z0-9_$]*\s*\([^)]*\bdocument\b/.test(
+      code,
+    );
+  const chunks: string[] = [];
   let i = 0;
   const n = code.length;
   let canStartRegex = true;
+  let lastNonWs = '';
 
-  const isIdentStart = (ch: string) => /[a-zA-Z_$]/.test(ch);
-  const isIdentChar = (ch: string) => /[a-zA-Z0-9_$]/.test(ch);
+  const isIdentStartCode = (c: number) =>
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+  const isIdentCharCode = (c: number) =>
+    isIdentStartCode(c) || (c >= 48 && c <= 57);
+  const isWsCode = (c: number) => c === 32 || c === 9 || c === 13 || c === 10;
   const regexPrevKeywords = new Set([
     'return',
     'case',
@@ -287,83 +307,91 @@ function rewriteEpoxyLocationAssignments(code: string): string {
 
   while (i < n) {
     const ch = code[i];
+    const cc = code.charCodeAt(i);
 
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
-      out += ch;
-      i++;
+    if (isWsCode(cc)) {
+      let j = i + 1;
+      while (j < n && isWsCode(code.charCodeAt(j))) j++;
+      chunks.push(code.slice(i, j));
+      i = j;
       continue;
     }
 
-    if (ch === '/' && code[i + 1] === '/') {
+    if (cc === 47 && code.charCodeAt(i + 1) === 47) {
       const end = code.indexOf('\n', i);
       if (end === -1) {
-        out += code.slice(i);
+        chunks.push(code.slice(i));
         break;
       }
-      out += code.slice(i, end);
+      chunks.push(code.slice(i, end));
       i = end;
       continue;
     }
 
-    if (ch === '/' && code[i + 1] === '*') {
+    if (cc === 47 && code.charCodeAt(i + 1) === 42) {
       const end = code.indexOf('*/', i + 2);
       if (end === -1) {
-        out += code.slice(i);
+        chunks.push(code.slice(i));
         break;
       }
-      out += code.slice(i, end + 2);
+      chunks.push(code.slice(i, end + 2));
       i = end + 2;
       continue;
     }
 
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
+    if (cc === 34 || cc === 39) {
+      const quote = cc;
       let j = i + 1;
       while (j < n) {
-        if (code[j] === '\\') {
+        const c = code.charCodeAt(j);
+        if (c === 92) {
           j += 2;
           continue;
         }
-        if (code[j] === quote) {
+        if (c === quote) {
           j++;
           break;
         }
         j++;
       }
-      out += code.slice(i, j);
+      chunks.push(code.slice(i, j));
       i = j;
+      lastNonWs = ch;
       canStartRegex = false;
       continue;
     }
 
-    if (ch === '`') {
+    if (cc === 96) {
       let j = i + 1;
-      let tplOut = '`';
+      const tplChunks: string[] = ['`'];
+      let segStart = j;
       while (j < n) {
-        if (code[j] === '\\') {
-          tplOut += code.slice(j, j + 2);
+        const c = code.charCodeAt(j);
+        if (c === 92) {
           j += 2;
           continue;
         }
-        if (code[j] === '$' && code[j + 1] === '{') {
-          tplOut += '${';
+        if (c === 36 && code.charCodeAt(j + 1) === 123) {
+          if (j > segStart) tplChunks.push(code.slice(segStart, j));
+          tplChunks.push('${');
           let k = j + 2;
           let depth = 1;
           while (k < n && depth > 0) {
-            const c = code[k];
-            if (c === '\\') {
+            const ic = code.charCodeAt(k);
+            if (ic === 92) {
               k += 2;
               continue;
             }
-            if (c === '"' || c === "'") {
-              const q = c;
+            if (ic === 34 || ic === 39 || ic === 96) {
+              const q = ic;
               k++;
               while (k < n) {
-                if (code[k] === '\\') {
+                const qc = code.charCodeAt(k);
+                if (qc === 92) {
                   k += 2;
                   continue;
                 }
-                if (code[k] === q) {
+                if (qc === q) {
                   k++;
                   break;
                 }
@@ -371,94 +399,104 @@ function rewriteEpoxyLocationAssignments(code: string): string {
               }
               continue;
             }
-            if (c === '{') depth++;
-            else if (c === '}') {
+            if (ic === 123) depth++;
+            else if (ic === 125) {
               depth--;
               if (depth === 0) break;
             }
             k++;
           }
           const inner = code.slice(j + 2, k);
-          tplOut += inner.includes('location') ? rewriteEpoxyLocationAssignments(inner) : inner;
-          if (k < n && code[k] === '}') {
-            tplOut += '}';
+          tplChunks.push(inner.includes('location') ? rewriteEpoxyLocationAssignments(inner) : inner);
+          if (k < n && code.charCodeAt(k) === 125) {
+            tplChunks.push('}');
             j = k + 1;
           } else {
             j = k;
           }
+          segStart = j;
           continue;
         }
-        if (code[j] === '`') {
-          tplOut += '`';
+        if (c === 96) {
+          if (j > segStart) tplChunks.push(code.slice(segStart, j));
+          tplChunks.push('`');
           j++;
+          segStart = j;
           break;
         }
-        tplOut += code[j];
         j++;
       }
-      out += tplOut;
+      if (j > segStart) tplChunks.push(code.slice(segStart, j));
+      chunks.push(tplChunks.join(''));
       i = j;
+      lastNonWs = '`';
       canStartRegex = false;
       continue;
     }
 
-    if (ch === '/' && canStartRegex) {
+    if (cc === 47 && canStartRegex) {
       let j = i + 1;
       let inClass = false;
       while (j < n) {
-        const c = code[j];
-        if (c === '\\') {
+        const c = code.charCodeAt(j);
+        if (c === 92) {
           j += 2;
           continue;
         }
-        if (c === '[') {
+        if (c === 91) {
           inClass = true;
           j++;
           continue;
         }
-        if (c === ']') {
+        if (c === 93) {
           inClass = false;
           j++;
           continue;
         }
-        if (c === '/' && !inClass) {
+        if (c === 47 && !inClass) {
           j++;
           break;
         }
-        if (c === '\n' || c === '\r') break;
+        if (c === 10 || c === 13) break;
         j++;
       }
-      while (j < n && /[a-z]/i.test(code[j])) j++;
-      out += code.slice(i, j);
+      while (j < n && isIdentStartCode(code.charCodeAt(j))) j++;
+      chunks.push(code.slice(i, j));
       i = j;
+      lastNonWs = '/';
       canStartRegex = false;
       continue;
     }
 
-    if (isIdentStart(ch)) {
+    if (isIdentStartCode(cc)) {
       let j = i + 1;
-      while (j < n && isIdentChar(code[j])) j++;
+      while (j < n && isIdentCharCode(code.charCodeAt(j))) j++;
       const ident = code.slice(i, j);
-      const prevNonWs = out.replace(/[ \t\r\n]+$/, '');
-      const prevChar = prevNonWs ? prevNonWs[prevNonWs.length - 1] : '';
+      const isLocHost =
+        ident === 'window' ||
+        ident === 'self' ||
+        ident === 'globalThis' ||
+        (ident === 'document' && !hasLocalDocumentShadow);
 
       if (
-        prevChar !== '.' &&
-        (ident === 'window' || (ident === 'location' && !hasLocalLocationShadow))
+        lastNonWs !== '.' &&
+        (isLocHost || (ident === 'location' && !hasLocalLocationShadow))
       ) {
-        const rest = code.slice(j);
+        const rest = code.slice(j, j + 96);
         let matchLen = 0;
         let replacement = '';
         let nextCanStartRegex = false;
-        const prefixRe = ident === 'window' ? /^\s*\.\s*location\b/ : /^/;
+        const prefixRe = isLocHost ? /^\s*(?:\?\.)?\s*\.\s*location\b|^\s*\?\.\s*location\b/ : /^/;
         const pMatch = rest.match(prefixRe);
         if (pMatch) {
           const afterLoc = rest.slice(pMatch[0].length);
           const mHref = afterLoc.match(/^\s*\.\s*href\b/);
-          const mAssignDir = ident === 'window' ? /^\s*=(?![=>])/.test(afterLoc) : false;
-          const mCall = afterLoc.match(/^\s*\.\s*(assign|replace)\s*\(/);
+          const mAssignDir = isLocHost ? /^\s*=(?![=>])/.test(afterLoc) : false;
+          const mCall = afterLoc.match(
+            /^\s*(?:\?\.)?\s*\.\s*(assign|replace)\s*\(|^\s*\?\.\s*(assign|replace)\s*\(/,
+          );
           const mProp = afterLoc.match(
-            /^\s*\.\s*(href|host|hostname|pathname|search|origin|protocol|port|hash|toString|reload)\b/,
+            /^\s*(?:\?\.)?\s*\.\s*(href|host|hostname|pathname|search|origin|protocol|port|hash|toString|reload)\b|^\s*\?\.\s*(href|host|hostname|pathname|search|origin|protocol|port|hash|toString|reload)\b/,
           );
           if (mAssignDir) {
             matchLen = pMatch[0].length;
@@ -471,47 +509,59 @@ function rewriteEpoxyLocationAssignments(code: string): string {
             replacement = 'window.__vesperGo(';
             nextCanStartRegex = true;
           } else if (mProp) {
-            const propName = mProp[1];
+            const propName = mProp[1] || mProp[2];
             const afterProp = afterLoc.slice(mProp[0].length);
             const isWrite = /^\s*=(?![=>])/.test(afterProp);
-            if (!isWrite) {
+            if (!isWrite || (isLocHost && (propName === 'hash' || propName === 'search' || propName === 'pathname'))) {
               matchLen = pMatch[0].length + mProp[0].length;
               replacement = `window.__vesperLoc.${propName}`;
             }
+          } else if (isLocHost) {
+            matchLen = pMatch[0].length;
+            replacement = 'window.__vesperLoc';
           }
         }
 
         if (replacement) {
-          out += replacement;
+          chunks.push(replacement);
           i = j + matchLen;
+          lastNonWs = replacement[replacement.length - 1];
           canStartRegex = nextCanStartRegex;
           continue;
         }
       }
 
-      out += ident;
+      chunks.push(ident);
       i = j;
+      lastNonWs = ident[ident.length - 1];
       canStartRegex = regexPrevKeywords.has(ident);
       continue;
     }
 
-    if (/[0-9]/.test(ch)) {
+    if (cc >= 48 && cc <= 57) {
       let j = i + 1;
-      while (j < n && /[0-9a-zA-Z._]/.test(code[j])) j++;
-      out += code.slice(i, j);
+      while (j < n && (isIdentCharCode(code.charCodeAt(j)) || code.charCodeAt(j) === 46)) j++;
+      chunks.push(code.slice(i, j));
       i = j;
+      lastNonWs = code[j - 1];
       canStartRegex = false;
       continue;
     }
 
-    out += ch;
+    chunks.push(ch);
     i++;
+    lastNonWs = ch;
     canStartRegex = '([=,!&|?:;{}'.includes(ch);
   }
-  return out;
+  return chunks.join('');
 }
 
-function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: string } {
+function rewriteEpoxyHtml(
+  html: string,
+  base: URL,
+  proxySessionId = '',
+  initialStorage: ProxyStorageSeed = {},
+): { html: string; title: string } {
   let effectiveBase = base;
   const baseMatch = html.match(/<base\b[^>]*href=["']([^"']+)["'][^>]*>/i);
   if (baseMatch?.[1]) {
@@ -530,6 +580,11 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
 (function () {
   var BASE_URL = ${JSON.stringify(effectiveBase.href).replace(/</g, '\\u003c')};
   var ORIGIN = ${JSON.stringify(window.location.origin).replace(/</g, '\\u003c')};
+  var PROXY_SESSION = ${JSON.stringify(proxySessionId).replace(/</g, '\\u003c')};
+  var INITIAL_STORAGE = ${JSON.stringify({
+    local: initialStorage.local || null,
+    session: initialStorage.session || null,
+  }).replace(/</g, '\\u003c')};
   var DOWNLOAD_EXT_RE = /\\.(zip|7z|rar|tar|gz|tgz|bz2|xz|exe|msi|dmg|pkg|deb|rpm|appimage|apk|ipa|iso|bin|rom|nes|snes|gba|nds|pdf|docx?|xlsx?|pptx?|csv|mp3|wav|ogg|flac|mp4|webm|mov)(\\?|$|#)/i;
   var DOWNLOAD_PATH_RE = /\\/(download|downloads)(\\/|$|\\?)/i;
   var rawFetch = window.fetch ? window.fetch.bind(window) : null;
@@ -575,13 +630,17 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
     var trimmed = u.trim();
     if (!trimmed || /^(#|javascript:|data:|blob:|mailto:|tel:|about:blank)/i.test(trimmed)) return u;
     if (trimmed.indexOf("/api/proxy?") !== -1) {
-      if (trimmed.startsWith("/")) return ORIGIN + trimmed;
-      return trimmed;
+      var outExisting = trimmed.startsWith("/") ? ORIGIN + trimmed : trimmed;
+      if (PROXY_SESSION && outExisting.indexOf("ps=") === -1) {
+        outExisting += (outExisting.indexOf("?") !== -1 ? "&" : "?") + "ps=" + encodeURIComponent(PROXY_SESSION);
+      }
+      return outExisting;
     }
     try {
       var parsed = new URL(stripOwnOrigin(trimmed), BASE_URL);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return u;
       var out = ORIGIN + "/api/proxy?url=" + encodeURIComponent(parsed.href);
+      if (PROXY_SESSION) out += "&ps=" + encodeURIComponent(PROXY_SESSION);
       if (isDownload) out += "&dl=1";
       if (includeRef) {
         try {
@@ -674,6 +733,12 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
   }
   syncVesperLoc();
   window.__vesperLoc = __vesperLoc;
+  try {
+    Object.defineProperty(document, "baseURI", {
+      configurable: true,
+      get: function () { return BASE_URL; }
+    });
+  } catch (e) {}
   function rewriteSrcset(val) {
     if (!val || typeof val !== "string") return val;
     return val.split(",").map(function (part) {
@@ -683,22 +748,37 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
       return pieces.join(" ");
     }).join(", ");
   }
-  function makeMemoryStorage() {
+  function makeSyncedStorage(kind, seedMap) {
     var map = Object.create(null);
+    if (seedMap && typeof seedMap === "object") {
+      Object.keys(seedMap).forEach(function (k) { map[k] = String(seedMap[k]); });
+    }
+    var notify = function (op, key, value) {
+      try {
+        window.parent.postMessage({
+          type: "vesper-proxy-storage",
+          scope: __vesperLoc.origin,
+          kind: kind,
+          op: op,
+          key: key || "",
+          value: value == null ? "" : String(value)
+        }, "*");
+      } catch (e) {}
+    };
     return {
-      getItem: function (k) { return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null; },
-      setItem: function (k, v) { map[String(k)] = String(v); },
-      removeItem: function (k) { delete map[String(k)]; },
-      clear: function () { map = Object.create(null); },
-      key: function (i) { return Object.keys(map)[i] || null; },
+      getItem: function (k) { return Object.prototype.hasOwnProperty.call(map, String(k)) ? map[String(k)] : null; },
+      setItem: function (k, v) { var sk = String(k), sv = String(v); map[sk] = sv; notify("set", sk, sv); },
+      removeItem: function (k) { var sk = String(k); delete map[sk]; notify("remove", sk, ""); },
+      clear: function () { map = Object.create(null); notify("clear", "", ""); },
+      key: function (i) { var keys = Object.keys(map); return i >= 0 && i < keys.length ? keys[i] : null; },
       get length() { return Object.keys(map).length; }
     };
   }
   try { void window.localStorage.length; } catch (e) {
-    try { Object.defineProperty(window, "localStorage", { value: makeMemoryStorage(), configurable: true }); } catch (err) {}
+    try { Object.defineProperty(window, "localStorage", { value: makeSyncedStorage("local", INITIAL_STORAGE.local), configurable: true }); } catch (err) {}
   }
   try { void window.sessionStorage.length; } catch (e) {
-    try { Object.defineProperty(window, "sessionStorage", { value: makeMemoryStorage(), configurable: true }); } catch (err) {}
+    try { Object.defineProperty(window, "sessionStorage", { value: makeSyncedStorage("session", INITIAL_STORAGE.session), configurable: true }); } catch (err) {}
   }
   try { void document.cookie; } catch (e) {
     try {
@@ -863,12 +943,18 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
   }, true);
   if (rawFetch) {
     window.fetch = function (input, init) {
+      var nextInit = init;
+      if (nextInit && nextInit.mode === "same-origin") {
+        nextInit = Object.assign({}, nextInit, { mode: "cors" });
+      }
       if (typeof input === "string") input = toProxied(input, false, true);
       else if (typeof URL !== "undefined" && input instanceof URL) input = toProxied(input.href, false, true);
       else if (input && typeof Request !== "undefined" && input instanceof Request) {
-        input = new Request(toProxied(input.url, false, true), input);
+        try {
+          input = new Request(toProxied(input.url, false, true), input);
+        } catch (e) {}
       }
-      return rawFetch(input, init);
+      return rawFetch(input, nextInit);
     };
   }
   if (window.XMLHttpRequest) {
@@ -876,6 +962,7 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
     XMLHttpRequest.prototype.open = function (method, url) {
       var args = Array.prototype.slice.call(arguments);
       if (typeof url === "string") args[1] = toProxied(url, false, true);
+      else if (typeof URL !== "undefined" && url instanceof URL) args[1] = toProxied(url.href, false, true);
       return origOpen.apply(this, args);
     };
   }
@@ -910,7 +997,7 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
       const idx = preservedScripts.length;
       const rewrittenAttrs = String(attrs || '').replace(
         /\b(src)=["']([^"']+)["']/gi,
-        (_a, attr, val) => `${attr}="${toSubresourceProxy(val, effectiveBase)}"`,
+        (_a, attr, val) => `${attr}="${toSubresourceProxy(val, effectiveBase, proxySessionId)}"`,
       );
       const hasSrc = /\bsrc\s*=/i.test(String(attrs || ''));
       const typeMatch = String(attrs || '').match(/\btype\s*=\s*["']([^"']+)["']/i);
@@ -933,17 +1020,17 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
     .replace(
       /<meta\b([^>]*http-equiv=["']refresh["'][^>]*content=["']\s*\d+\s*;\s*url=)([^"']+)(["'][^>]*)>/gi,
       (_m, pre, targetUrl, post) =>
-        `<meta${pre}${toSubresourceProxy(targetUrl, effectiveBase)}${post}>`,
+        `<meta${pre}${toSubresourceProxy(targetUrl, effectiveBase, proxySessionId)}${post}>`,
     )
     .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, open, css, close) => {
       const rewrittenCss = String(css).replace(
         /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi,
-        (_u, q, assetUrl) => `url(${q}${toSubresourceProxy(assetUrl, effectiveBase)}${q})`,
+        (_u, q, assetUrl) => `url(${q}${toSubresourceProxy(assetUrl, effectiveBase, proxySessionId)}${q})`,
       );
       return `${open}${rewrittenCss}${close}`;
     })
     .replace(/\b(href|src|action|poster|data-src)=["']([^"']+)["']/gi, (_m, attr, val) => {
-      const next = toSubresourceProxy(val, effectiveBase);
+      const next = toSubresourceProxy(val, effectiveBase, proxySessionId);
       return `${attr}="${next}"`;
     })
     .replace(/\bsrcset=["']([^"']+)["']/gi, (_m, val) => {
@@ -952,7 +1039,7 @@ function rewriteEpoxyHtml(html: string, base: URL): { html: string; title: strin
         .map((part) => {
           const pieces = part.trim().split(/\s+/);
           if (!pieces[0]) return part;
-          pieces[0] = toSubresourceProxy(pieces[0], effectiveBase);
+          pieces[0] = toSubresourceProxy(pieces[0], effectiveBase, proxySessionId);
           return pieces.join(' ');
         })
         .join(', ');
@@ -985,7 +1072,9 @@ export async function loadUrlViaProxy(
   reqOpts: ProxyRequestOptions = {},
 ): Promise<ProxyLoadResult> {
   const method = reqOpts.method || 'GET';
-  const httpFallbackSrc = `/api/proxy?url=${encodeURIComponent(targetUrl)}`;
+  const proxySessionId = reqOpts.proxySessionId || '';
+  const psParam = proxySessionId ? `&ps=${encodeURIComponent(proxySessionId)}` : '';
+  const httpFallbackSrc = `/api/proxy?url=${encodeURIComponent(targetUrl)}${psParam}`;
 
   const executeHttpFallback = async (
     fallbackReason?: string,
@@ -1026,7 +1115,12 @@ export async function loadUrlViaProxy(
   try {
     const client = await getEpoxyClient(wispUrl);
     let currentUrl = new URL(targetUrl);
+    const browserUa =
+      typeof navigator !== 'undefined' && navigator.userAgent
+        ? navigator.userAgent
+        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
     const baseHeaders: [string, string][] = [
+      ['user-agent', browserUa],
       ['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'],
       ['accept-language', 'en-US,en;q=0.9'],
       ['referer', `${currentUrl.origin}/`],
@@ -1061,6 +1155,7 @@ export async function loadUrlViaProxy(
           'GET',
           null,
           [
+            ['user-agent', browserUa],
             ['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'],
             ['accept-language', 'en-US,en;q=0.9'],
             ['referer', `${currentUrl.origin}/`],
@@ -1113,6 +1208,7 @@ export async function loadUrlViaProxy(
             'GET',
             null,
             [
+              ['user-agent', browserUa],
               ['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'],
               ['accept-language', 'en-US,en;q=0.9'],
             ],
@@ -1141,7 +1237,12 @@ export async function loadUrlViaProxy(
         ) {
           return await executeHttpFallback('DuckDuckGo challenge — loaded search fallback');
         }
-        const { html, title } = rewriteEpoxyHtml(rawHtml, currentUrl);
+        const { html, title } = rewriteEpoxyHtml(
+          rawHtml,
+          currentUrl,
+          proxySessionId,
+          reqOpts.initialStorage,
+        );
         return {
           transport: 'epoxy-tls',
           wispEndpoint: wispUrl,
@@ -1156,7 +1257,7 @@ export async function loadUrlViaProxy(
       transport: 'epoxy-tls',
       wispEndpoint: wispUrl,
       finalUrl: currentUrl.href,
-      iframeSrc: `/api/proxy?url=${encodeURIComponent(currentUrl.href)}`,
+      iframeSrc: `/api/proxy?url=${encodeURIComponent(currentUrl.href)}${psParam}`,
     };
   } catch (err) {
     epoxyClients.delete(wispUrl);

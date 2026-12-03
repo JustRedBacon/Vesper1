@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
@@ -73,6 +73,43 @@ export function ProxyBrowserView({
   const downloadTimerRef = useRef<number | null>(null);
   const inFlightRef = useRef(false);
   const requestIdRef = useRef(0);
+  const localStorageMapRef = useRef<Record<string, Record<string, string>>>({});
+  const sessionStorageMapRef = useRef<Record<string, Record<string, string>>>({});
+
+  const proxySessionId = useMemo(() => {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID().replace(/-/g, '');
+    }
+    return `ps_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+  }, [tabId]);
+
+  const getStorageSeedForUrl = useCallback((urlStr: string) => {
+    try {
+      const origin = new URL(urlStr).origin;
+      let persistedLocal = localStorageMapRef.current[origin];
+      if (!persistedLocal) {
+        try {
+          const raw = window.localStorage.getItem(`vesper:proxy-ls:${origin}`);
+          if (raw) {
+            const parsed = JSON.parse(raw) as Record<string, string>;
+            if (parsed && typeof parsed === 'object') {
+              persistedLocal = parsed;
+              localStorageMapRef.current[origin] = parsed;
+            }
+          }
+        } catch {
+          // Ignore storage read errors
+        }
+      }
+      return {
+        scope: origin,
+        local: persistedLocal || {},
+        session: sessionStorageMapRef.current[origin] || {},
+      };
+    } catch {
+      return { scope: '', local: {}, session: {} };
+    }
+  }, []);
 
   const currentUrl = historyIndex >= 0 ? history[historyIndex] : '';
 
@@ -200,7 +237,16 @@ export function ProxyBrowserView({
         const effectiveSettings = forceHttpFallback
           ? { ...proxySettings, mode: 'http' as const }
           : proxySettings;
-        const result = await loadUrlViaProxy(targetUrl, effectiveSettings, reqOpts);
+        const seed = getStorageSeedForUrl(targetUrl);
+        const mergedOpts: ProxyRequestOptions = {
+          ...reqOpts,
+          proxySessionId,
+          initialStorage: {
+            local: seed.local,
+            session: seed.session,
+          },
+        };
+        const result = await loadUrlViaProxy(targetUrl, effectiveSettings, mergedOpts);
         if (reqId !== requestIdRef.current) return;
         if (result.downloadUrl) {
           inFlightRef.current = false;
@@ -230,7 +276,7 @@ export function ProxyBrowserView({
         setErrorMsg(err instanceof Error ? err.message : 'Unable to load site');
       }
     },
-    [onUpdateTabInfo, proxySettings, triggerBrowserDownload],
+    [getStorageSeedForUrl, onUpdateTabInfo, proxySessionId, proxySettings, triggerBrowserDownload],
   );
 
   const navigateTo = useCallback(
@@ -294,9 +340,38 @@ export function ProxyBrowserView({
             navigate?: boolean;
             method?: 'GET' | 'POST';
             formBody?: string;
+            scope?: string;
+            kind?: 'local' | 'session';
+            op?: 'set' | 'remove' | 'clear';
+            key?: string;
+            value?: string;
           }
         | undefined;
       if (!data) return;
+
+      if (data.type === 'vesper-proxy-storage' && data.scope) {
+        const storeRef =
+          data.kind === 'local' ? localStorageMapRef.current : sessionStorageMapRef.current;
+        const bucket = storeRef[data.scope] || (storeRef[data.scope] = {});
+        if (data.op === 'set' && data.key) {
+          bucket[data.key] = String(data.value ?? '');
+        } else if (data.op === 'remove' && data.key) {
+          delete bucket[data.key];
+        } else if (data.op === 'clear') {
+          storeRef[data.scope] = {};
+        }
+        if (data.kind === 'local') {
+          try {
+            window.localStorage.setItem(
+              `vesper:proxy-ls:${data.scope}`,
+              JSON.stringify(storeRef[data.scope]),
+            );
+          } catch {
+            // Ignore localStorage quota/restriction errors
+          }
+        }
+        return;
+      }
 
       if (data.type === 'vesper-proxy-download') {
         void triggerBrowserDownload({
@@ -584,6 +659,11 @@ export function ProxyBrowserView({
             <iframe
               key={`${pageState.srcDoc ? 'doc' : 'src'}:${pageState.finalUrl}`}
               ref={iframeRef}
+              name={
+                pageState.iframeSrc
+                  ? `__VESPER_STORAGE__:${JSON.stringify(getStorageSeedForUrl(pageState.finalUrl))}`
+                  : undefined
+              }
               title={`Proxy: ${currentUrl}`}
               src={pageState.srcDoc ? undefined : pageState.iframeSrc}
               srcDoc={pageState.srcDoc}

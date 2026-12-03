@@ -92,6 +92,7 @@ function toProxyEndpoint(
   rawTarget: string,
   base: URL,
   proxyOrigin = "",
+  proxySession = "",
 ): string {
   const trimmed = rawTarget.trim();
   if (
@@ -106,7 +107,8 @@ function toProxyEndpoint(
     if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
       return trimmed;
     }
-    return `${proxyOrigin}/api/proxy?url=${encodeURIComponent(resolved.href)}`;
+    const psSuffix = proxySession ? `&ps=${encodeURIComponent(proxySession)}` : "";
+    return `${proxyOrigin}/api/proxy?url=${encodeURIComponent(resolved.href)}${psSuffix}`;
   } catch {
     return trimmed;
   }
@@ -125,13 +127,21 @@ function rewriteLocationAssignments(code: string): string {
     /\b(?:var|let|const)\s+location\b|\bfunction\s*[a-zA-Z0-9_$]*\s*\([^)]*\blocation\b/.test(
       code,
     );
-  let out = "";
+  const hasLocalDocumentShadow =
+    /\b(?:var|let|const)\s+document\b|\bfunction\s*[a-zA-Z0-9_$]*\s*\([^)]*\bdocument\b/.test(
+      code,
+    );
+  const chunks: string[] = [];
   let i = 0;
   const n = code.length;
   let canStartRegex = true;
+  let lastNonWs = "";
 
-  const isIdentStart = (ch: string) => /[a-zA-Z_$]/.test(ch);
-  const isIdentChar = (ch: string) => /[a-zA-Z0-9_$]/.test(ch);
+  const isIdentStartCode = (c: number) =>
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+  const isIdentCharCode = (c: number) =>
+    isIdentStartCode(c) || (c >= 48 && c <= 57);
+  const isWsCode = (c: number) => c === 32 || c === 9 || c === 13 || c === 10;
   const regexPrevKeywords = new Set([
     "return",
     "case",
@@ -151,83 +161,91 @@ function rewriteLocationAssignments(code: string): string {
 
   while (i < n) {
     const ch = code[i];
+    const cc = code.charCodeAt(i);
 
-    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
-      out += ch;
-      i++;
+    if (isWsCode(cc)) {
+      let j = i + 1;
+      while (j < n && isWsCode(code.charCodeAt(j))) j++;
+      chunks.push(code.slice(i, j));
+      i = j;
       continue;
     }
 
-    if (ch === "/" && code[i + 1] === "/") {
+    if (cc === 47 && code.charCodeAt(i + 1) === 47) {
       const end = code.indexOf("\n", i);
       if (end === -1) {
-        out += code.slice(i);
+        chunks.push(code.slice(i));
         break;
       }
-      out += code.slice(i, end);
+      chunks.push(code.slice(i, end));
       i = end;
       continue;
     }
 
-    if (ch === "/" && code[i + 1] === "*") {
+    if (cc === 47 && code.charCodeAt(i + 1) === 42) {
       const end = code.indexOf("*/", i + 2);
       if (end === -1) {
-        out += code.slice(i);
+        chunks.push(code.slice(i));
         break;
       }
-      out += code.slice(i, end + 2);
+      chunks.push(code.slice(i, end + 2));
       i = end + 2;
       continue;
     }
 
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
+    if (cc === 34 || cc === 39) {
+      const quote = cc;
       let j = i + 1;
       while (j < n) {
-        if (code[j] === "\\") {
+        const c = code.charCodeAt(j);
+        if (c === 92) {
           j += 2;
           continue;
         }
-        if (code[j] === quote) {
+        if (c === quote) {
           j++;
           break;
         }
         j++;
       }
-      out += code.slice(i, j);
+      chunks.push(code.slice(i, j));
       i = j;
+      lastNonWs = ch;
       canStartRegex = false;
       continue;
     }
 
-    if (ch === "`") {
+    if (cc === 96) {
       let j = i + 1;
-      let tplOut = "`";
+      const tplChunks: string[] = ["`"];
+      let segStart = j;
       while (j < n) {
-        if (code[j] === "\\") {
-          tplOut += code.slice(j, j + 2);
+        const c = code.charCodeAt(j);
+        if (c === 92) {
           j += 2;
           continue;
         }
-        if (code[j] === "$" && code[j + 1] === "{") {
-          tplOut += "${";
+        if (c === 36 && code.charCodeAt(j + 1) === 123) {
+          if (j > segStart) tplChunks.push(code.slice(segStart, j));
+          tplChunks.push("${");
           let k = j + 2;
           let depth = 1;
           while (k < n && depth > 0) {
-            const c = code[k];
-            if (c === "\\") {
+            const ic = code.charCodeAt(k);
+            if (ic === 92) {
               k += 2;
               continue;
             }
-            if (c === '"' || c === "'") {
-              const q = c;
+            if (ic === 34 || ic === 39 || ic === 96) {
+              const q = ic;
               k++;
               while (k < n) {
-                if (code[k] === "\\") {
+                const qc = code.charCodeAt(k);
+                if (qc === 92) {
                   k += 2;
                   continue;
                 }
-                if (code[k] === q) {
+                if (qc === q) {
                   k++;
                   break;
                 }
@@ -235,94 +253,104 @@ function rewriteLocationAssignments(code: string): string {
               }
               continue;
             }
-            if (c === "{") depth++;
-            else if (c === "}") {
+            if (ic === 123) depth++;
+            else if (ic === 125) {
               depth--;
               if (depth === 0) break;
             }
             k++;
           }
           const inner = code.slice(j + 2, k);
-          tplOut += inner.includes("location") ? rewriteLocationAssignments(inner) : inner;
-          if (k < n && code[k] === "}") {
-            tplOut += "}";
+          tplChunks.push(inner.includes("location") ? rewriteLocationAssignments(inner) : inner);
+          if (k < n && code.charCodeAt(k) === 125) {
+            tplChunks.push("}");
             j = k + 1;
           } else {
             j = k;
           }
+          segStart = j;
           continue;
         }
-        if (code[j] === "`") {
-          tplOut += "`";
+        if (c === 96) {
+          if (j > segStart) tplChunks.push(code.slice(segStart, j));
+          tplChunks.push("`");
           j++;
+          segStart = j;
           break;
         }
-        tplOut += code[j];
         j++;
       }
-      out += tplOut;
+      if (j > segStart) tplChunks.push(code.slice(segStart, j));
+      chunks.push(tplChunks.join(""));
       i = j;
+      lastNonWs = "`";
       canStartRegex = false;
       continue;
     }
 
-    if (ch === "/" && canStartRegex) {
+    if (cc === 47 && canStartRegex) {
       let j = i + 1;
       let inClass = false;
       while (j < n) {
-        const c = code[j];
-        if (c === "\\") {
+        const c = code.charCodeAt(j);
+        if (c === 92) {
           j += 2;
           continue;
         }
-        if (c === "[") {
+        if (c === 91) {
           inClass = true;
           j++;
           continue;
         }
-        if (c === "]") {
+        if (c === 93) {
           inClass = false;
           j++;
           continue;
         }
-        if (c === "/" && !inClass) {
+        if (c === 47 && !inClass) {
           j++;
           break;
         }
-        if (c === "\n" || c === "\r") break;
+        if (c === 10 || c === 13) break;
         j++;
       }
-      while (j < n && /[a-z]/i.test(code[j])) j++;
-      out += code.slice(i, j);
+      while (j < n && isIdentStartCode(code.charCodeAt(j))) j++;
+      chunks.push(code.slice(i, j));
       i = j;
+      lastNonWs = "/";
       canStartRegex = false;
       continue;
     }
 
-    if (isIdentStart(ch)) {
+    if (isIdentStartCode(cc)) {
       let j = i + 1;
-      while (j < n && isIdentChar(code[j])) j++;
+      while (j < n && isIdentCharCode(code.charCodeAt(j))) j++;
       const ident = code.slice(i, j);
-      const prevNonWs = out.replace(/[ \t\r\n]+$/, "");
-      const prevChar = prevNonWs ? prevNonWs[prevNonWs.length - 1] : "";
+      const isLocHost =
+        ident === "window" ||
+        ident === "self" ||
+        ident === "globalThis" ||
+        (ident === "document" && !hasLocalDocumentShadow);
 
       if (
-        prevChar !== "." &&
-        (ident === "window" || (ident === "location" && !hasLocalLocationShadow))
+        lastNonWs !== "." &&
+        (isLocHost || (ident === "location" && !hasLocalLocationShadow))
       ) {
-        const rest = code.slice(j);
+        const rest = code.slice(j, j + 96);
         let matchLen = 0;
         let replacement = "";
         let nextCanStartRegex = false;
-        const prefixRe = ident === "window" ? /^\s*\.\s*location\b/ : /^/;
+        const prefixRe = isLocHost ? /^\s*(?:\?\.)?\s*\.\s*location\b|^\s*\?\.\s*location\b/ : /^/;
         const pMatch = rest.match(prefixRe);
         if (pMatch) {
           const afterLoc = rest.slice(pMatch[0].length);
           const mHref = afterLoc.match(/^\s*\.\s*href\b/);
-          const mAssignDir = ident === "window" ? /^\s*=(?![=>])/.test(afterLoc) : false;
-          const mCall = afterLoc.match(/^\s*\.\s*(assign|replace)\s*\(/);
+          const mAssignDir = isLocHost ? /^\s*=(?![=>])/.test(afterLoc) : false;
+          const mCall = afterLoc.match(
+            /^\s*(?:\?\.)?\s*\.\s*(assign|replace)\s*\(|^\s*\?\.\s*(assign|replace)\s*\(/,
+          );
           const mProp = afterLoc.match(
-            /^\s*\.\s*(href|host|hostname|pathname|search|origin|protocol|port|hash|toString|reload)\b/,
+            /^\s*(?:\?\.)?\s*\.\s*(href|host|hostname|pathname|search|origin|protocol|port|hash|toString|reload)\b|^\s*\?\.\s*(href|host|hostname|pathname|search|origin|protocol|port|hash|toString|reload)\b/,
           );
           if (mAssignDir) {
             matchLen = pMatch[0].length;
@@ -335,52 +363,65 @@ function rewriteLocationAssignments(code: string): string {
             replacement = "window.__vesperGo(";
             nextCanStartRegex = true;
           } else if (mProp) {
-            const propName = mProp[1];
+            const propName = mProp[1] || mProp[2];
             const afterProp = afterLoc.slice(mProp[0].length);
             const isWrite = /^\s*=(?![=>])/.test(afterProp);
-            if (!isWrite) {
+            if (!isWrite || (isLocHost && (propName === "hash" || propName === "search" || propName === "pathname"))) {
               matchLen = pMatch[0].length + mProp[0].length;
               replacement = `window.__vesperLoc.${propName}`;
             }
+          } else if (isLocHost) {
+            matchLen = pMatch[0].length;
+            replacement = "window.__vesperLoc";
           }
         }
 
         if (replacement) {
-          out += replacement;
+          chunks.push(replacement);
           i = j + matchLen;
+          lastNonWs = replacement[replacement.length - 1];
           canStartRegex = nextCanStartRegex;
           continue;
         }
       }
 
-      out += ident;
+      chunks.push(ident);
       i = j;
+      lastNonWs = ident[ident.length - 1];
       canStartRegex = regexPrevKeywords.has(ident);
       continue;
     }
 
-    if (/[0-9]/.test(ch)) {
+    if (cc >= 48 && cc <= 57) {
       let j = i + 1;
-      while (j < n && /[0-9a-zA-Z._]/.test(code[j])) j++;
-      out += code.slice(i, j);
+      while (j < n && (isIdentCharCode(code.charCodeAt(j)) || code.charCodeAt(j) === 46)) j++;
+      chunks.push(code.slice(i, j));
       i = j;
+      lastNonWs = code[j - 1];
       canStartRegex = false;
       continue;
     }
 
-    out += ch;
+    chunks.push(ch);
     i++;
+    lastNonWs = ch;
     canStartRegex = "([=,!&|?:;{}".includes(ch);
   }
-  return out;
+  return chunks.join("");
 }
 
-function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
+function rewriteProxyHtml(
+  html: string,
+  base: URL,
+  proxyOrigin = "",
+  proxySession = "",
+): string {
   const navShim = `
 <script>
 (function () {
   var BASE_URL = ${JSON.stringify(base.href).replace(/</g, "\\u003c")};
   var PROXY_ORIGIN = ${JSON.stringify(proxyOrigin).replace(/</g, "\\u003c")};
+  var PROXY_SESSION = ${JSON.stringify(proxySession).replace(/</g, "\\u003c")};
   var DOWNLOAD_EXT_RE = /\\.(zip|7z|rar|tar|gz|tgz|bz2|xz|exe|msi|dmg|pkg|deb|rpm|appimage|apk|ipa|iso|bin|rom|nes|snes|gba|nds|pdf|docx?|xlsx?|pptx?|csv|mp3|wav|ogg|flac|mp4|webm|mov)(\\?|$|#)/i;
   var DOWNLOAD_PATH_RE = /\\/(download|downloads)(\\/|$|\\?)/i;
   var rawFetch = window.fetch ? window.fetch.bind(window) : null;
@@ -441,13 +482,17 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
     var trimmed = u.trim();
     if (!trimmed || /^(#|javascript:|data:|blob:|mailto:|tel:|about:blank)/i.test(trimmed)) return u;
     if (trimmed.indexOf("/api/proxy?") !== -1) {
-      if (trimmed.startsWith("/")) return getOriginPrefix() + trimmed;
-      return trimmed;
+      var outExisting = trimmed.startsWith("/") ? getOriginPrefix() + trimmed : trimmed;
+      if (PROXY_SESSION && outExisting.indexOf("ps=") === -1) {
+        outExisting += (outExisting.indexOf("?") !== -1 ? "&" : "?") + "ps=" + encodeURIComponent(PROXY_SESSION);
+      }
+      return outExisting;
     }
     try {
       var parsed = new URL(stripOwnOrigin(trimmed), BASE_URL);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return u;
       var out = getOriginPrefix() + "/api/proxy?url=" + encodeURIComponent(parsed.href);
+      if (PROXY_SESSION) out += "&ps=" + encodeURIComponent(PROXY_SESSION);
       if (isDownload) out += "&dl=1";
       if (includeRef) {
         try {
@@ -546,6 +591,12 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
   }
   syncVesperLoc();
   window.__vesperLoc = __vesperLoc;
+  try {
+    Object.defineProperty(document, "baseURI", {
+      configurable: true,
+      get: function () { return BASE_URL; }
+    });
+  } catch (e) {}
   function rewriteSrcset(val) {
     if (!val || typeof val !== "string") return val;
     return val.split(",").map(function (part) {
@@ -555,22 +606,48 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
       return pieces.join(" ");
     }).join(", ");
   }
-  function makeMemoryStorage() {
+  var initialStorage = { local: null, session: null };
+  try {
+    if (typeof window.name === "string" && window.name.indexOf("__VESPER_STORAGE__:") === 0) {
+      var parsedInit = JSON.parse(window.name.slice("__VESPER_STORAGE__:".length));
+      if (parsedInit && parsedInit.scope === __vesperLoc.origin) {
+        initialStorage.local = parsedInit.local || null;
+        initialStorage.session = parsedInit.session || null;
+      }
+      window.name = "";
+    }
+  } catch (e) {}
+  function makeSyncedStorage(kind, seedMap) {
     var map = Object.create(null);
+    if (seedMap && typeof seedMap === "object") {
+      Object.keys(seedMap).forEach(function (k) { map[k] = String(seedMap[k]); });
+    }
+    var notify = function (op, key, value) {
+      try {
+        window.parent.postMessage({
+          type: "vesper-proxy-storage",
+          scope: __vesperLoc.origin,
+          kind: kind,
+          op: op,
+          key: key || "",
+          value: value == null ? "" : String(value)
+        }, "*");
+      } catch (e) {}
+    };
     return {
-      getItem: function (k) { return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null; },
-      setItem: function (k, v) { map[String(k)] = String(v); },
-      removeItem: function (k) { delete map[String(k)]; },
-      clear: function () { map = Object.create(null); },
-      key: function (i) { return Object.keys(map)[i] || null; },
+      getItem: function (k) { return Object.prototype.hasOwnProperty.call(map, String(k)) ? map[String(k)] : null; },
+      setItem: function (k, v) { var sk = String(k), sv = String(v); map[sk] = sv; notify("set", sk, sv); },
+      removeItem: function (k) { var sk = String(k); delete map[sk]; notify("remove", sk, ""); },
+      clear: function () { map = Object.create(null); notify("clear", "", ""); },
+      key: function (i) { var keys = Object.keys(map); return i >= 0 && i < keys.length ? keys[i] : null; },
       get length() { return Object.keys(map).length; }
     };
   }
   try { void window.localStorage.length; } catch (e) {
-    try { Object.defineProperty(window, "localStorage", { value: makeMemoryStorage(), configurable: true }); } catch (err) {}
+    try { Object.defineProperty(window, "localStorage", { value: makeSyncedStorage("local", initialStorage.local), configurable: true }); } catch (err) {}
   }
   try { void window.sessionStorage.length; } catch (e) {
-    try { Object.defineProperty(window, "sessionStorage", { value: makeMemoryStorage(), configurable: true }); } catch (err) {}
+    try { Object.defineProperty(window, "sessionStorage", { value: makeSyncedStorage("session", initialStorage.session), configurable: true }); } catch (err) {}
   }
   try { void document.cookie; } catch (e) {
     try {
@@ -743,14 +820,20 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
   }, true);
   if (rawFetch) {
     window.fetch = function (input, init) {
+      var nextInit = init;
+      if (nextInit && nextInit.mode === "same-origin") {
+        nextInit = Object.assign({}, nextInit, { mode: "cors" });
+      }
       if (typeof input === "string") {
         input = toProxied(input, false, true);
       } else if (typeof URL !== "undefined" && input instanceof URL) {
         input = toProxied(input.href, false, true);
       } else if (input && typeof Request !== "undefined" && input instanceof Request) {
-        input = new Request(toProxied(input.url, false, true), input);
+        try {
+          input = new Request(toProxied(input.url, false, true), input);
+        } catch (e) {}
       }
-      return rawFetch(input, init);
+      return rawFetch(input, nextInit);
     };
   }
   if (window.XMLHttpRequest) {
@@ -758,6 +841,7 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
     XMLHttpRequest.prototype.open = function (method, url) {
       var args = Array.prototype.slice.call(arguments);
       if (typeof url === "string") args[1] = toProxied(url, false, true);
+      else if (typeof URL !== "undefined" && url instanceof URL) args[1] = toProxied(url.href, false, true);
       return origOpen.apply(this, args);
     };
   }
@@ -806,7 +890,7 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
       const idx = preservedScripts.length;
       const rewrittenAttrs = String(attrs || "").replace(
         /\b(src)=["']([^"']+)["']/gi,
-        (_a, attr, val) => `${attr}="${toProxyEndpoint(val, effectiveBase, proxyOrigin)}"`,
+        (_a, attr, val) => `${attr}="${toProxyEndpoint(val, effectiveBase, proxyOrigin, proxySession)}"`,
       );
       const hasSrc = /\bsrc\s*=/i.test(String(attrs || ""));
       const typeMatch = String(attrs || "").match(/\btype\s*=\s*["']([^"']+)["']/i);
@@ -829,17 +913,17 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
     .replace(
       /<meta\b([^>]*http-equiv=["']refresh["'][^>]*content=["']\s*\d+\s*;\s*url=)([^"']+)(["'][^>]*)>/gi,
       (_m, pre, targetUrl, post) =>
-        `<meta${pre}${toProxyEndpoint(targetUrl, effectiveBase, proxyOrigin)}${post}>`,
+        `<meta${pre}${toProxyEndpoint(targetUrl, effectiveBase, proxyOrigin, proxySession)}${post}>`,
     )
     .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, open, css, close) => {
       const rewrittenCss = String(css).replace(
         /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi,
-        (_u, q, assetUrl) => `url(${q}${toProxyEndpoint(assetUrl, effectiveBase, proxyOrigin)}${q})`,
+        (_u, q, assetUrl) => `url(${q}${toProxyEndpoint(assetUrl, effectiveBase, proxyOrigin, proxySession)}${q})`,
       );
       return `${open}${rewrittenCss}${close}`;
     })
     .replace(/\b(href|src|action|poster|data-src)=["']([^"']+)["']/gi, (_m, attr, val) => {
-      const next = toProxyEndpoint(val, effectiveBase, proxyOrigin);
+      const next = toProxyEndpoint(val, effectiveBase, proxyOrigin, proxySession);
       return `${attr}="${next}"`;
     })
     .replace(/\bsrcset=["']([^"']+)["']/gi, (_m, val) => {
@@ -848,7 +932,7 @@ function rewriteProxyHtml(html: string, base: URL, proxyOrigin = ""): string {
         .map((part) => {
           const pieces = part.trim().split(/\s+/);
           if (!pieces[0]) return part;
-          pieces[0] = toProxyEndpoint(pieces[0], effectiveBase, proxyOrigin);
+          pieces[0] = toProxyEndpoint(pieces[0], effectiveBase, proxyOrigin, proxySession);
           return pieces.join(" ");
         })
         .join(", ");
@@ -1081,7 +1165,10 @@ export function createApp() {
   const isProduction = process.env.NODE_ENV === "production";
   const distDir = path.resolve(ROOT_DIR, "dist");
 
-  app.use(express.json());
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.path === "/api/proxy") return next();
+    return express.json()(req, res, next);
+  });
 
   // 1. Arcade & Proxy API Routes
   app.get("/api/health", (_req: Request, res: Response) => {
@@ -1277,12 +1364,131 @@ export function createApp() {
     },
   );
 
-  app.options("/api/proxy", (req: Request, res: Response) => {
-    const reqHeaders = String(req.headers["access-control-request-headers"] || "*");
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS");
+  interface StoredProxyCookie {
+    name: string;
+    value: string;
+    domain: string;
+    hostOnly: boolean;
+    path: string;
+    secure: boolean;
+    expiresAt: number | null;
+  }
+  const proxyCookieJars = new Map<string, StoredProxyCookie[]>();
+  const MAX_COOKIE_SESSIONS = 120;
+  const MAX_COOKIES_PER_SESSION = 80;
+
+  const sanitizeProxySession = (raw: unknown): string => {
+    const s = String(raw || "").trim();
+    return /^[a-zA-Z0-9_-]{8,64}$/.test(s) ? s : "";
+  };
+
+  const storeSetCookies = (sessionId: string, reqUrl: URL, setCookies: string[]) => {
+    if (!sessionId || !setCookies.length) return;
+    if (!proxyCookieJars.has(sessionId) && proxyCookieJars.size >= MAX_COOKIE_SESSIONS) {
+      const oldestKey = proxyCookieJars.keys().next().value;
+      if (oldestKey) proxyCookieJars.delete(oldestKey);
+    }
+    const jar = proxyCookieJars.get(sessionId) || [];
+    const reqHost = reqUrl.hostname.toLowerCase();
+    for (const rawHeader of setCookies) {
+      const parts = rawHeader.split(";").map((p) => p.trim()).filter(Boolean);
+      if (!parts.length) continue;
+      const eqIdx = parts[0].indexOf("=");
+      if (eqIdx <= 0) continue;
+      const name = parts[0].slice(0, eqIdx).trim();
+      const value = parts[0].slice(eqIdx + 1).trim();
+      let domain = reqHost;
+      let hostOnly = true;
+      let cookiePath = "/";
+      let secure = false;
+      let expiresAt: number | null = null;
+      for (let idx = 1; idx < parts.length; idx++) {
+        const attr = parts[idx];
+        const aEq = attr.indexOf("=");
+        const k = (aEq >= 0 ? attr.slice(0, aEq) : attr).trim().toLowerCase();
+        const v = aEq >= 0 ? attr.slice(aEq + 1).trim() : "";
+        if (k === "domain" && v) {
+          const cleanDom = v.replace(/^\.+/, "").toLowerCase();
+          if (reqHost === cleanDom || reqHost.endsWith(`.${cleanDom}`)) {
+            domain = cleanDom;
+            hostOnly = false;
+          }
+        } else if (k === "path" && v.startsWith("/")) {
+          cookiePath = v;
+        } else if (k === "secure") {
+          secure = true;
+        } else if (k === "max-age") {
+          const secs = Number(v);
+          if (Number.isFinite(secs)) expiresAt = Date.now() + secs * 1000;
+        } else if (k === "expires" && v && expiresAt === null) {
+          const parsed = Date.parse(v);
+          if (Number.isFinite(parsed)) expiresAt = parsed;
+        }
+      }
+      const existingIdx = jar.findIndex(
+        (c) => c.name === name && c.domain === domain && c.path === cookiePath,
+      );
+      if (expiresAt !== null && expiresAt <= Date.now()) {
+        if (existingIdx >= 0) jar.splice(existingIdx, 1);
+        continue;
+      }
+      const entry: StoredProxyCookie = { name, value, domain, hostOnly, path: cookiePath, secure, expiresAt };
+      if (existingIdx >= 0) {
+        jar[existingIdx] = entry;
+      } else {
+        if (jar.length >= MAX_COOKIES_PER_SESSION) jar.shift();
+        jar.push(entry);
+      }
+    }
+    proxyCookieJars.set(sessionId, jar);
+  };
+
+  const buildCookieHeader = (sessionId: string, reqUrl: URL): string => {
+    if (!sessionId) return "";
+    const jar = proxyCookieJars.get(sessionId);
+    if (!jar || !jar.length) return "";
+    const now = Date.now();
+    const host = reqUrl.hostname.toLowerCase();
+    const reqPath = reqUrl.pathname || "/";
+    const isHttps = reqUrl.protocol === "https:";
+    const matched: string[] = [];
+    for (let i = jar.length - 1; i >= 0; i--) {
+      const c = jar[i];
+      if (c.expiresAt !== null && c.expiresAt <= now) {
+        jar.splice(i, 1);
+        continue;
+      }
+      if (c.secure && !isHttps) continue;
+      const domOk = c.hostOnly ? host === c.domain : host === c.domain || host.endsWith(`.${c.domain}`);
+      if (!domOk) continue;
+      if (!reqPath.startsWith(c.path)) continue;
+      matched.push(`${c.name}=${c.value}`);
+    }
+    return matched.reverse().join("; ");
+  };
+
+  const applyProxyCorsHeaders = (req: Request, res: Response, isPreflight = false) => {
+    const reqOrigin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+    const reqHeaders = String(
+      req.headers["access-control-request-headers"] ||
+        (reqOrigin ? "Content-Type, Authorization, X-Requested-With" : "*"),
+    );
+    if (reqOrigin) {
+      res.setHeader("Access-Control-Allow-Origin", reqOrigin);
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Vary", "Origin");
+    } else {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+    }
+    if (isPreflight) {
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS");
+    }
     res.setHeader("Access-Control-Allow-Headers", reqHeaders);
     res.setHeader("Access-Control-Expose-Headers", "X-Vesper-Proxied-Url");
+  };
+
+  app.options("/api/proxy", (req: Request, res: Response) => {
+    applyProxyCorsHeaders(req, res, true);
     res.status(204).end();
   });
 
@@ -1290,10 +1496,8 @@ export function createApp() {
     "/api/proxy",
     express.raw({ type: "*/*", limit: "2mb" }),
     async (req: Request, res: Response) => {
-      const reqCorsHeaders = String(req.headers["access-control-request-headers"] || "*");
-      res.setHeader("Access-Control-Allow-Origin", "*");
-      res.setHeader("Access-Control-Allow-Headers", reqCorsHeaders);
-      res.setHeader("Access-Control-Expose-Headers", "X-Vesper-Proxied-Url");
+      applyProxyCorsHeaders(req, res, false);
+      const reqOrigin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
 
       const rawTarget = String(req.query.url || "").trim();
       if (!rawTarget) {
@@ -1305,6 +1509,7 @@ export function createApp() {
         return res.status(405).json({ error: "Method not allowed" });
       }
 
+      const proxySession = sanitizeProxySession(req.query.ps);
       const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https")
         .split(",")[0]
         .trim();
@@ -1352,9 +1557,16 @@ export function createApp() {
             "accept-language": "en-US,en;q=0.9",
             "referer": hops === 0 ? validatedReferer : `${currentUrl.origin}/`,
           };
+          const cookieHdr = buildCookieHeader(proxySession, currentUrl);
+          if (cookieHdr) {
+            headers.cookie = cookieHdr;
+          }
           if (hops === 0) {
             if (req.headers["content-type"]) {
               headers["content-type"] = String(req.headers["content-type"]);
+            }
+            if (req.headers.authorization) {
+              headers.authorization = String(req.headers.authorization);
             }
             if (req.headers.range) {
               headers.range = String(req.headers.range);
@@ -1389,6 +1601,14 @@ export function createApp() {
             redirect: "manual",
             signal: controller.signal,
           });
+
+          const setCookies =
+            typeof upstream.headers.getSetCookie === "function"
+              ? upstream.headers.getSetCookie()
+              : [];
+          if (setCookies.length) {
+            storeSetCookies(proxySession, currentUrl, setCookies);
+          }
 
           if (
             upstream.status >= 300 &&
@@ -1426,7 +1646,7 @@ export function createApp() {
               res.status(statusCode);
               res.setHeader("Content-Type", ct);
               res.setHeader("Content-Encoding", "gzip");
-              res.setHeader("Vary", "Accept-Encoding");
+              res.setHeader("Vary", reqOrigin ? "Origin, Accept-Encoding" : "Accept-Encoding");
               return res.send(gz);
             }
           }
@@ -1531,7 +1751,7 @@ export function createApp() {
               return await sendTextWithCompression(
                 200,
                 "text/html; charset=utf-8",
-                rewriteProxyHtml(fallbackHtml, currentUrl, proxyOrigin),
+                rewriteProxyHtml(fallbackHtml, currentUrl, proxyOrigin, proxySession),
               );
             }
           }
@@ -1539,7 +1759,7 @@ export function createApp() {
           return await sendTextWithCompression(
             statusCode,
             "text/html; charset=utf-8",
-            rewriteProxyHtml(text, currentUrl, proxyOrigin),
+            rewriteProxyHtml(text, currentUrl, proxyOrigin, proxySession),
           );
         }
 
@@ -1552,12 +1772,26 @@ export function createApp() {
           );
         }
 
+        const isJsResource =
+          !isExplicitDownload &&
+          !isAttachmentUpstream &&
+          (lowerCt.includes("javascript") || lowerCt.includes("ecmascript"));
+
+        if (isJsResource && method !== "HEAD") {
+          const rawJs = await upstream.text();
+          const maxRaw = IS_VERCEL ? 16_000_000 : 20_000_000;
+          if (Buffer.byteLength(rawJs, "utf8") > maxRaw) {
+            if (IS_VERCEL) return res.redirect(302, currentUrl.href);
+            return res.status(413).json({ error: "Proxied resource exceeds size limit" });
+          }
+          const rewrittenJs = rewriteLocationAssignments(rawJs);
+          return await sendTextWithCompression(upstream.status, contentType, rewrittenJs);
+        }
+
         const isCompressibleText =
           !isExplicitDownload &&
           !isAttachmentUpstream &&
-          (lowerCt.includes("javascript") ||
-            lowerCt.includes("ecmascript") ||
-            lowerCt.includes("json") ||
+          (lowerCt.includes("json") ||
             lowerCt.includes("svg") ||
             lowerCt.includes("xml") ||
             lowerCt.startsWith("text/"));
@@ -1575,7 +1809,7 @@ export function createApp() {
               res.status(upstream.status);
               res.setHeader("Content-Type", contentType);
               res.setHeader("Content-Encoding", "gzip");
-              res.setHeader("Vary", "Accept-Encoding");
+              res.setHeader("Vary", reqOrigin ? "Origin, Accept-Encoding" : "Accept-Encoding");
               return res.send(gz);
             }
           }

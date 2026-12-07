@@ -355,7 +355,8 @@ export const MONKEY_MART_MOD_SCRIPT = `
         mode: record.mode
       };
       if (patched) {
-        statusNote = "Auto-boosted currency in save!";
+        saveBoostReady = true;
+        statusNote = "Save boosted to 999M! Tap Reload above to apply.";
         renderPanel();
         return Object.assign({}, record, {
           contents: record.contents instanceof Int8Array ? new Int8Array(u8.buffer) : u8
@@ -390,7 +391,8 @@ export const MONKEY_MART_MOD_SCRIPT = `
         mode: record.mode
       };
       if (jPatched) {
-        statusNote = "Auto-boosted JSON currency in save!";
+        saveBoostReady = true;
+        statusNote = "Save boosted to 999M! Tap Reload above to apply.";
         renderPanel();
         return Object.assign({}, record, {
           contents: record.contents instanceof Int8Array ? new Int8Array(nextBytes.buffer) : nextBytes
@@ -511,8 +513,26 @@ export const MONKEY_MART_MOD_SCRIPT = `
     });
   }
 
-  // 4. Live WASM Memory Scanner & Locker (Float64 Lua numbers + Int32)
-  var MAX_CANDIDATES = 250000;
+  var saveBoostReady = false;
+
+  // 4. Live WASM Memory Scanner & Locker
+  // Uses Uint32Array pair matching so we catch BOTH 8-byte-aligned AND 4-byte-unaligned
+  // IEEE-754 Float64 doubles (Defold Lua lua_Number inside WASM32 structs/tables).
+  var MAX_CANDIDATES = 120000;
+  var scratchBuf = new ArrayBuffer(8);
+  var scratchF64 = new Float64Array(scratchBuf);
+  var scratchF32 = new Float32Array(scratchBuf);
+  var scratchU32 = new Uint32Array(scratchBuf);
+
+  function encodeF64Pair(num) {
+    scratchF64[0] = num;
+    return [scratchU32[0], scratchU32[1]];
+  }
+
+  function encodeF32Word(num) {
+    scratchF32[0] = num;
+    return scratchU32[0];
+  }
 
   function runMemoryScan(targetVal, isNext) {
     discoverEmscriptenMemory();
@@ -521,47 +541,77 @@ export const MONKEY_MART_MOD_SCRIPT = `
       renderPanel();
       return;
     }
-    var num = Number(targetVal);
-    if (!Number.isFinite(num)) {
-      statusNote = "Enter a valid number (e.g. 25).";
+    var trimmed = String(targetVal == null ? "" : targetVal).trim();
+    if (!trimmed) {
+      statusNote = "Type the exact money shown in the top-left first.";
       renderPanel();
       return;
     }
+    var num = Number(trimmed);
+    if (!Number.isFinite(num)) {
+      statusNote = "Enter a valid number (e.g. 215).";
+      renderPanel();
+      return;
+    }
+
+    var pair = encodeF64Pair(num);
+    var lo = pair[0];
+    var hi = pair[1];
+    var f32Word = encodeF32Word(num);
     var isInt = Math.floor(num) === num && num >= -2147483648 && num <= 2147483647;
     var nextGroups = [];
     var total = 0;
 
     if (!isNext || !scanCandidates) {
+      // Pass 1: 4-byte aligned IEEE-754 Float64 (catches 100% of Defold Lua numbers with almost zero noise)
       for (var mi = 0; mi < trackedMemories.length; mi++) {
         var buf = trackedMemories[mi].buffer;
         if (!buf || buf.byteLength < 65536) continue;
-
-        // Lua numbers in Defold are IEEE-754 Float64 (doubles)
-        var f64 = new Float64Array(buf);
-        var fMatches = [];
-        for (var i = 0; i < f64.length; i++) {
-          if (f64[i] === num) {
-            fMatches.push(i);
-            if (fMatches.length >= MAX_CANDIDATES) break;
+        var u32 = new Uint32Array(buf);
+        var limit = u32.length - 1;
+        var f64Matches = [];
+        for (var i = 0; i < limit; i++) {
+          if (u32[i] === lo && u32[i + 1] === hi) {
+            f64Matches.push(i);
+            if (f64Matches.length >= MAX_CANDIDATES) break;
           }
         }
-        if (fMatches.length > 0) {
-          nextGroups.push({ mode: "f64", memIndex: mi, offsets: new Uint32Array(fMatches) });
-          total += fMatches.length;
+        if (f64Matches.length > 0) {
+          nextGroups.push({ mode: "f64u", memIndex: mi, offsets: new Uint32Array(f64Matches) });
+          total += f64Matches.length;
         }
+      }
 
-        if (isInt && total < MAX_CANDIDATES) {
-          var i32 = new Int32Array(buf);
-          var iMatches = [];
-          for (var j = 0; j < i32.length; j++) {
-            if (i32[j] === num) {
-              iMatches.push(j);
-              if (iMatches.length >= MAX_CANDIDATES) break;
+      // Pass 2 (fallback only if Float64 found 0 matches): Float32 & Int32
+      if (total === 0) {
+        for (var mi2 = 0; mi2 < trackedMemories.length; mi2++) {
+          var buf2 = trackedMemories[mi2].buffer;
+          if (!buf2 || buf2.byteLength < 65536) continue;
+          var u32b = new Uint32Array(buf2);
+          var f32Matches = [];
+          for (var f = 0; f < u32b.length; f++) {
+            if (u32b[f] === f32Word) {
+              f32Matches.push(f);
+              if (f32Matches.length >= MAX_CANDIDATES) break;
             }
           }
-          if (iMatches.length > 0) {
-            nextGroups.push({ mode: "i32", memIndex: mi, offsets: new Uint32Array(iMatches) });
-            total += iMatches.length;
+          if (f32Matches.length > 0) {
+            nextGroups.push({ mode: "f32", memIndex: mi2, offsets: new Uint32Array(f32Matches) });
+            total += f32Matches.length;
+          }
+          if (isInt && total < MAX_CANDIDATES) {
+            var i32 = new Int32Array(buf2);
+            var iMatches = [];
+            for (var j = 0; j < i32.length; j++) {
+              if (i32[j] === num) {
+                iMatches.push(j);
+                if (iMatches.length >= MAX_CANDIDATES) break;
+              }
+            }
+            if (iMatches.length > 0) {
+              nextGroups.push({ mode: "i32", memIndex: mi2, offsets: new Uint32Array(iMatches) });
+              total += iMatches.length;
+            }
           }
         }
       }
@@ -570,13 +620,28 @@ export const MONKEY_MART_MOD_SCRIPT = `
         var grp = scanCandidates[gi];
         var memObj = trackedMemories[grp.memIndex];
         if (!memObj || !memObj.buffer) continue;
-        var view = grp.mode === "f64" ? new Float64Array(memObj.buffer) : new Int32Array(memObj.buffer);
-        var kept = [];
         var offs = grp.offsets;
-        for (var k = 0; k < offs.length; k++) {
-          var idx = offs[k];
-          if (idx < view.length && view[idx] === num) {
-            kept.push(idx);
+        var kept = [];
+        if (grp.mode === "f64u") {
+          var u32v = new Uint32Array(memObj.buffer);
+          var maxI = u32v.length - 1;
+          for (var k = 0; k < offs.length; k++) {
+            var idx = offs[k];
+            if (idx < maxI && u32v[idx] === lo && u32v[idx + 1] === hi) {
+              kept.push(idx);
+            }
+          }
+        } else if (grp.mode === "f32") {
+          var u32f = new Uint32Array(memObj.buffer);
+          for (var kf = 0; kf < offs.length; kf++) {
+            var idxf = offs[kf];
+            if (idxf < u32f.length && u32f[idxf] === f32Word) kept.push(idxf);
+          }
+        } else {
+          var i32v = new Int32Array(memObj.buffer);
+          for (var ki = 0; ki < offs.length; ki++) {
+            var idxi = offs[ki];
+            if (idxi < i32v.length && i32v[idxi] === num) kept.push(idxi);
           }
         }
         if (kept.length > 0) {
@@ -586,26 +651,49 @@ export const MONKEY_MART_MOD_SCRIPT = `
       }
     }
 
-    scanCandidates = nextGroups;
+    scanCandidates = nextGroups.length > 0 ? nextGroups : null;
     if (total === 0) {
-      statusNote = "0 matches. Tap Reset, earn/spend cash, and scan exact number.";
-    } else if (total > 20) {
-      statusNote = total.toLocaleString() + " matches — earn or spend money, then tap Next Scan.";
+      statusNote = "0 matches for " + num + ". Earn/spend cash, wait for counter to stop animating, and scan again.";
+    } else if (total > 12) {
+      statusNote = total.toLocaleString() + " Lua matches — earn or spend cash, type NEW amount, tap Next Scan.";
     } else {
-      statusNote = "Found " + total + " exact match" + (total === 1 ? "" : "es") + "! Tap Set ∞ Money.";
+      statusNote = "Found " + total + " exact match" + (total === 1 ? "" : "es") + "! Tap Set ∞ Money now.";
     }
     renderPanel();
   }
 
+  function writeTarget(target) {
+    var memObj = trackedMemories[target.memIndex];
+    if (!memObj || !memObj.buffer) return;
+    if (target.mode === "f64u") {
+      var u32 = new Uint32Array(memObj.buffer);
+      if (target.index + 1 < u32.length) {
+        var pair = encodeF64Pair(target.value);
+        u32[target.index] = pair[0];
+        u32[target.index + 1] = pair[1];
+      }
+    } else if (target.mode === "f32") {
+      var u32f = new Uint32Array(memObj.buffer);
+      if (target.index < u32f.length) {
+        u32f[target.index] = encodeF32Word(target.value);
+      }
+    } else {
+      var i32 = new Int32Array(memObj.buffer);
+      if (target.index < i32.length) {
+        i32[target.index] = Math.min(2000000000, Math.max(0, Math.floor(target.value)));
+      }
+    }
+  }
+
   function applyValueToCandidates(newVal) {
     if (!scanCandidates || scanCandidates.length === 0) {
-      statusNote = "Run a Scan first to locate your money.";
+      statusNote = "Type your current money and tap Scan first.";
       renderPanel();
       return;
     }
     var count = getCandidateCount();
-    if (count > 250) {
-      statusNote = "Too many matches (" + count.toLocaleString() + "). Narrow down with Next Scan first so the game stays stable!";
+    if (count > 50) {
+      statusNote = count.toLocaleString() + " matches is too many — earn/spend once, type new amount, tap Next Scan first.";
       renderPanel();
       return;
     }
@@ -614,25 +702,21 @@ export const MONKEY_MART_MOD_SCRIPT = `
     var targets = [];
     for (var gi = 0; gi < scanCandidates.length; gi++) {
       var grp = scanCandidates[gi];
-      var memObj = trackedMemories[grp.memIndex];
-      if (!memObj || !memObj.buffer) continue;
-      // Prefer f64 (Defold Lua numbers) whenever f64 matches exist
-      var view = grp.mode === "f64" ? new Float64Array(memObj.buffer) : new Int32Array(memObj.buffer);
-      var clamped = grp.mode === "i32" ? Math.min(2000000000, Math.max(0, Math.floor(num))) : num;
       for (var k = 0; k < grp.offsets.length; k++) {
-        var idx = grp.offsets[k];
-        if (idx < view.length) {
-          view[idx] = clamped;
-          targets.push({ memIndex: grp.memIndex, mode: grp.mode, index: idx, value: clamped });
-        }
+        var t = { memIndex: grp.memIndex, mode: grp.mode, index: grp.offsets[k], value: num };
+        writeTarget(t);
+        targets.push(t);
       }
     }
     lockedTargets = targets;
-    statusNote = "Set " + targets.length + " address" + (targets.length === 1 ? "" : "es") + " to " + num.toLocaleString() + "!";
+    if (targets.length > 0 && targets.length <= 12) {
+      setLockEnabled(true, true);
+    }
+    statusNote = "Set " + targets.length + " addr to " + num.toLocaleString() + "! Collect or spend $1 in-game to refresh the display.";
     renderPanel();
   }
 
-  function setLockEnabled(next) {
+  function setLockEnabled(next, silent) {
     lockEnabled = Boolean(next);
     if (lockTimer !== null) {
       clearInterval(lockTimer);
@@ -641,21 +725,17 @@ export const MONKEY_MART_MOD_SCRIPT = `
     if (lockEnabled && lockedTargets.length > 0) {
       lockTimer = setInterval(function () {
         for (var i = 0; i < lockedTargets.length; i++) {
-          var t = lockedTargets[i];
-          var memObj = trackedMemories[t.memIndex];
-          if (!memObj || !memObj.buffer) continue;
-          var view = t.mode === "f64" ? new Float64Array(memObj.buffer) : new Int32Array(memObj.buffer);
-          if (t.index < view.length) view[t.index] = t.value;
+          writeTarget(lockedTargets[i]);
         }
       }, 220);
-      statusNote = "Locked ∞ money (" + lockedTargets.length + " addr)";
+      if (!silent) statusNote = "Locked ∞ money (" + lockedTargets.length + " addr)";
     } else if (lockEnabled) {
       lockEnabled = false;
-      statusNote = "Set ∞ Money first before locking.";
+      if (!silent) statusNote = "Set ∞ Money first before locking.";
     } else {
-      statusNote = "Money lock paused.";
+      if (!silent) statusNote = "Money lock paused.";
     }
-    renderPanel();
+    if (!silent) renderPanel();
   }
 
   function getCandidateCount() {
@@ -707,6 +787,27 @@ export const MONKEY_MART_MOD_SCRIPT = `
     if (statusEl) statusEl.textContent = statusNote;
     bodyEl.textContent = "";
 
+    if (saveBoostReady) {
+      bodyEl.appendChild(
+        el("button", {
+          type: "button",
+          style: {
+            width: "100%",
+            padding: "8px 10px",
+            borderRadius: "10px",
+            border: "none",
+            background: "linear-gradient(135deg, #34d399, #059669)",
+            color: "#041c13",
+            fontSize: "11px",
+            fontWeight: "800",
+            cursor: "pointer",
+            marginBottom: "8px"
+          },
+          onClick: function () { window.location.reload(); }
+        }, "★ Save Boosted! Tap to Reload with ∞ Money")
+      );
+    }
+
     // Tabs row
     var tabRow = el("div", {
       style: { display: "flex", gap: "6px", marginBottom: "10px" }
@@ -742,16 +843,19 @@ export const MONKEY_MART_MOD_SCRIPT = `
 
     if (activePanelTab === "live") {
       var cCount = getCandidateCount();
+      var hasActiveScan = Boolean(scanCandidates && cCount > 0);
       bodyEl.appendChild(
         el("p", {
           style: { margin: "0 0 8px 0", fontSize: "11px", color: "#cbc7e3", lineHeight: "1.4" }
-        }, "1. Type your current money & tap Scan. 2. Earn or spend a little, type the new amount & tap Next Scan. 3. Tap Set ∞ Money!")
+        }, hasActiveScan
+          ? "Step 2: Earn or spend a little money, type the NEW amount below, and tap Next Scan."
+          : "Step 1: Wait for the money counter to stop moving, type your exact money below, and tap Scan.")
       );
 
       var scanInput = el("input", {
         type: "number",
         inputmode: "decimal",
-        placeholder: "Current money (e.g. 25)",
+        placeholder: hasActiveScan ? "New money amount..." : "Current money (e.g. 215)",
         value: scanInputVal,
         style: {
           width: "100%",
@@ -769,7 +873,7 @@ export const MONKEY_MART_MOD_SCRIPT = `
         onKeydown: function (e) {
           stopGameKeys(e);
           if (e.key === "Enter") {
-            runMemoryScan(scanInputVal, Boolean(scanCandidates && cCount > 0));
+            runMemoryScan(scanInputVal, hasActiveScan);
           }
         },
         onKeyup: stopGameKeys,
@@ -782,37 +886,21 @@ export const MONKEY_MART_MOD_SCRIPT = `
           type: "button",
           style: {
             flex: "1",
-            padding: "7px 8px",
+            padding: "8px 10px",
             borderRadius: "9px",
             border: "none",
-            background: "#c4b5fd",
-            color: "#100f1a",
-            fontSize: "11px",
+            background: hasActiveScan ? "#60a5fa" : "#c4b5fd",
+            color: "#0b0a14",
+            fontSize: "11.5px",
             fontWeight: "700",
             cursor: "pointer"
           },
-          onClick: function () { runMemoryScan(scanInputVal, false); }
-        }, "Scan"),
+          onClick: function () { runMemoryScan(scanInputVal, hasActiveScan); }
+        }, hasActiveScan ? "Next Scan (" + cCount.toLocaleString() + ")" : "Scan Money"),
         el("button", {
           type: "button",
           style: {
-            flex: "1",
-            padding: "7px 8px",
-            borderRadius: "9px",
-            border: "1px solid rgba(255,255,255,0.16)",
-            background: scanCandidates ? "rgba(52,211,153,0.22)" : "rgba(255,255,255,0.06)",
-            color: "#fff",
-            fontSize: "11px",
-            fontWeight: "600",
-            cursor: "pointer",
-            opacity: scanCandidates ? "1" : "0.55"
-          },
-          onClick: function () { runMemoryScan(scanInputVal, true); }
-        }, "Next Scan"),
-        el("button", {
-          type: "button",
-          style: {
-            padding: "7px 9px",
+            padding: "8px 10px",
             borderRadius: "9px",
             border: "1px solid rgba(255,255,255,0.14)",
             background: "rgba(255,255,255,0.06)",
@@ -822,7 +910,8 @@ export const MONKEY_MART_MOD_SCRIPT = `
           },
           onClick: function () {
             scanCandidates = null;
-            statusNote = "Scan cleared.";
+            scanInputVal = "";
+            statusNote = "Scan reset. Type current money and tap Scan.";
             renderPanel();
           }
         }, "Reset")
@@ -853,6 +942,7 @@ export const MONKEY_MART_MOD_SCRIPT = `
       });
       bodyEl.appendChild(amtInput);
 
+      var readyToSet = hasActiveScan && cCount <= 50;
       var actionRow = el("div", { style: { display: "flex", gap: "6px", marginBottom: "8px" } }, [
         el("button", {
           type: "button",
@@ -861,9 +951,11 @@ export const MONKEY_MART_MOD_SCRIPT = `
             padding: "8px 10px",
             borderRadius: "9px",
             border: "none",
-            background: "linear-gradient(135deg, #34d399, #10b981)",
-            color: "#062117",
-            fontSize: "11px",
+            background: readyToSet
+              ? "linear-gradient(135deg, #34d399, #10b981)"
+              : "rgba(52,211,153,0.28)",
+            color: readyToSet ? "#062117" : "#a7f3d0",
+            fontSize: "11.5px",
             fontWeight: "800",
             cursor: "pointer"
           },
@@ -881,7 +973,7 @@ export const MONKEY_MART_MOD_SCRIPT = `
             fontWeight: "600",
             cursor: "pointer"
           },
-          onClick: function () { setLockEnabled(!lockEnabled); }
+          onClick: function () { setLockEnabled(!lockEnabled, false); }
         }, lockEnabled ? "Locked ✓" : "Lock ∞")
       ]);
       bodyEl.appendChild(actionRow);
@@ -889,7 +981,7 @@ export const MONKEY_MART_MOD_SCRIPT = `
       bodyEl.appendChild(
         el("p", {
           style: { margin: "4px 0 0 0", fontSize: "10px", color: "#9e9bb8", lineHeight: "1.35" }
-        }, "Tip: In-game bonus cash ads are also instant & free (zero ads).")
+        }, "Tip: The yellow +150 cash button on the left is also instant & free (zero ads).")
       );
     } else {
       // Save Editor tab
@@ -921,7 +1013,7 @@ export const MONKEY_MART_MOD_SCRIPT = `
         bodyEl.appendChild(
           el("p", {
             style: { margin: "6px 0 8px 0", fontSize: "11px", color: "#9e9bb8", lineHeight: "1.4" }
-          }, "No save file detected yet. Play for a few seconds until the game auto-saves, then tap Refresh.")
+          }, "No save file detected yet. Play for a few seconds, then tap Refresh Saves.")
         );
       } else {
         var listBox = el("div", {

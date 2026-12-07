@@ -413,7 +413,7 @@ export function registerGameRoutes(
       if (!htmlAsset) {
         return res.status(404).send("Monkey Mart entry not found.");
       }
-      const modTag = '<script src="/assets/js/monkey-mart-mod.js"></script>';
+      const modTag = '<script src="/assets/js/monkey-mart-mod.js?v=2"></script>';
       let html = rewriteGameHtml(htmlAsset.body);
       if (/<head[^>]*>/i.test(html)) {
         html = html.replace(/(<head[^>]*>)/i, `$1\n${modTag}`);

@@ -17,4 +17,16 @@ export const CUSTOM_GAMES: CustomGameEntry[] = [
     featured: true,
     isExternal: false,
   },
+  {
+    slug: "monkey-mart-mod",
+    name: "Monkey Mart (Infinite Money)",
+    author: "TinyDobbins · Vesper Mod",
+    category: "Simulation & Idle",
+    image:
+      "/api/game-cover/monkey-mart-mod.svg?t=Monkey%20Mart%20%E2%88%9E&c=Infinite%20Money%20Mod&b=MOD",
+    playUrl: "/misc/monkey-mart-mod/index.html",
+    folder: "monkey-mart-mod",
+    featured: true,
+    isExternal: false,
+  },
 ];

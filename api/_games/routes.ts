@@ -11,6 +11,7 @@ import {
   VESPER_LOADER_CSS,
   rewriteGameHtml,
 } from "./shims.ts";
+import { MONKEY_MART_MOD_SCRIPT } from "./monkeyMartMod.ts";
 import {
   ASSETS_CDN_BASE,
   IS_VERCEL,
@@ -238,6 +239,12 @@ export function registerGameRoutes(
     res.send(CLEAN_SAVE_SHIM);
   });
 
+  app.get("/assets/js/monkey-mart-mod.js", (_req: Request, res: Response) => {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=300");
+    res.send(MONKEY_MART_MOD_SCRIPT);
+  });
+
   app.get("/assets/css/loader-ui.css", (_req: Request, res: Response) => {
     res.setHeader("Content-Type", "text/css; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=3600");
@@ -386,6 +393,52 @@ export function registerGameRoutes(
     if (!rel || rel.includes("..")) return next();
     const ok = await serveRepoProxyAsset("ellieeet123/ellieeet123.github.io", "main", rel, req, res);
     if (!ok && !res.headersSent) next();
+  });
+
+  // Monkey Mart (Infinite Money) — reuses exact upstream Monkey Mart files with isolated save & mod menu
+  app.use("/misc/monkey-mart-mod", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    let rel = req.path.replace(/^\/+/, "");
+    if (rel.includes("..")) return next();
+    if (!rel || rel.endsWith("/")) rel += "index.html";
+    if (!path.extname(rel)) rel += "/index.html";
+
+    const upstreamRel = `monkey-mart/${rel}`;
+    const isHtml = /\.html?$/i.test(rel);
+    if (isHtml) {
+      const htmlAsset = await fetchRepoText(
+        `misc/${upstreamRel}`,
+        "text/html; charset=utf-8",
+      );
+      if (!htmlAsset) {
+        return res.status(404).send("Monkey Mart entry not found.");
+      }
+      const modTag = '<script src="/assets/js/monkey-mart-mod.js"></script>';
+      let html = rewriteGameHtml(htmlAsset.body);
+      if (/<head[^>]*>/i.test(html)) {
+        html = html.replace(/(<head[^>]*>)/i, `$1\n${modTag}`);
+      } else {
+        html = `${modTag}\n${html}`;
+      }
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      return res.status(200).send(html);
+    }
+
+    const mime = getMimeType(rel);
+    const cdnMirrors = [
+      `${ASSETS_CDN_BASE}${upstreamRel}`,
+      `https://fastly.jsdelivr.net/gh/55gms/assets@613e64206592aeed6abb31dac727edbc99fd263e/misc/${upstreamRel}`,
+      `https://gcore.jsdelivr.net/gh/55gms/assets@613e64206592aeed6abb31dac727edbc99fd263e/misc/${upstreamRel}`,
+      `https://raw.githubusercontent.com/55gms/assets/613e64206592aeed6abb31dac727edbc99fd263e/misc/${upstreamRel}`,
+      `${REPO_RAW_BASE}/misc/${upstreamRel}`,
+    ];
+    for (const mirrorUrl of cdnMirrors) {
+      const ok = await streamUpstream(mirrorUrl, req, res, mime);
+      if (ok) return;
+      if (res.headersSent) return;
+    }
+    if (!res.headersSent) next();
   });
 
   app.use("/misc", async (req: Request, res: Response, next: NextFunction) => {

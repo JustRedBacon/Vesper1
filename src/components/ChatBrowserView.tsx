@@ -55,6 +55,7 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'rooms' | 'people'>('rooms');
   const [peopleQuery, setPeopleQuery] = useState('');
   const [newRoomOpen, setNewRoomOpen] = useState(false);
@@ -70,14 +71,31 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
   const syncFullState = useCallback(
     async (channelOverride?: string) => {
       if (!token) return;
-      const state = await fetchChatState(
-        token,
-        channelOverride || activeChannelIdRef.current,
-      );
+      const targetChannel = channelOverride || activeChannelIdRef.current;
+      const state = await fetchChatState(token, targetChannel);
+      setSyncError(null);
       setChannels(state.channels);
       setProfiles(state.profiles);
       setOnlineUids(state.onlineUids);
-      setMessages(state.messages);
+      setMessages((prev) => {
+        if (channelOverride && channelOverride !== activeChannelIdRef.current) {
+          return state.messages;
+        }
+        const byId = new Map<string, ChatMessage>();
+        for (const m of state.messages) byId.set(m.id, m);
+        // Keep any message we just sent in the last 10s if serverless instance lagged
+        const now = Date.now();
+        for (const m of prev) {
+          if (
+            m.channelId === targetChannel &&
+            !byId.has(m.id) &&
+            now - (m.createdAt || 0) < 10_000
+          ) {
+            byId.set(m.id, m);
+          }
+        }
+        return Array.from(byId.values()).sort((a, b) => a.createdAt - b.createdAt);
+      });
       if (state.activeChannelId && !channelOverride) {
         setActiveChannelId((prev) =>
           state.channels.some((c) => c.id === prev) ? prev : state.activeChannelId,
@@ -106,8 +124,17 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
     let retryDelay = 1200;
 
     setInitialLoading(true);
+    setSyncError(null);
     void syncFullState()
-      .catch(() => {})
+      .catch((err) => {
+        if (!cancelled) {
+          setSyncError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to load chat rooms. Tap Retry or sign in again.',
+          );
+        }
+      })
       .finally(() => {
         if (!cancelled) setInitialLoading(false);
       });
@@ -478,6 +505,32 @@ function ChatBrowserInner({ lowEnd = false }: ChatBrowserViewProps) {
 
   return (
     <div className="relative z-10 mx-auto max-w-[1220px] px-3 sm:px-6 pt-1 pb-24 flex flex-col h-[calc(100dvh-64px)]">
+      {syncError && (
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-400/30 bg-rose-950/50 px-3.5 py-2 text-xs text-rose-100 backdrop-blur-xl">
+          <span>{syncError}</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSyncError(null);
+                void syncFullState().catch((err) =>
+                  setSyncError(err instanceof Error ? err.message : 'Retry failed.'),
+                );
+              }}
+              className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white font-medium cursor-pointer"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={openAccountModal}
+              className="px-2.5 py-1 rounded-lg bg-white text-[#141220] hover:bg-rose-100 font-semibold cursor-pointer"
+            >
+              Account
+            </button>
+          </div>
+        </div>
+      )}
       <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[270px_1fr] rounded-2xl border border-white/[0.11] bg-[rgb(var(--vesper-surface-rgb)/0.82)] backdrop-blur-2xl overflow-hidden shadow-2xl">
         {/* Left Channels & Users Sidebar */}
         <aside className="flex flex-col min-h-0 border-b md:border-b-0 md:border-r border-white/[0.09] bg-black/15 max-h-[230px] md:max-h-none">

@@ -75,20 +75,41 @@ export function HalftoneWaveCanvas({
     const baseCache = document.createElement('canvas');
     const baseCtx = baseCache.getContext('2d');
 
-    // Offscreen sprite for Aurora glow to avoid calling createRadialGradient every frame
+    // Offscreen sprites for Aurora / Mesh glows to avoid calling createRadialGradient every frame
     let auroraSprite: HTMLCanvasElement | null = null;
-    if (settings.style === 'aurora') {
+    let meshSecondarySprite: HTMLCanvasElement | null = null;
+    if (settings.style === 'aurora' || settings.style === 'mesh') {
       auroraSprite = document.createElement('canvas');
       auroraSprite.width = 256;
       auroraSprite.height = 256;
       const aCtx = auroraSprite.getContext('2d');
       if (aCtx) {
         const g = aCtx.createRadialGradient(128, 128, 0, 128, 128, 128);
-        g.addColorStop(0, `rgba(${glowR}, ${glowG}, ${glowB}, 0.55)`);
-        g.addColorStop(0.55, `rgba(${dotR}, ${dotG}, ${dotB}, 0.18)`);
-        g.addColorStop(1, 'rgba(0,0,0,0)');
+        if (settings.style === 'mesh') {
+          g.addColorStop(0, `rgba(${glowR}, ${glowG}, ${glowB}, 0.42)`);
+          g.addColorStop(0.42, `rgba(${glowR}, ${glowG}, ${glowB}, 0.16)`);
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+        } else {
+          g.addColorStop(0, `rgba(${glowR}, ${glowG}, ${glowB}, 0.55)`);
+          g.addColorStop(0.55, `rgba(${dotR}, ${dotG}, ${dotB}, 0.18)`);
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+        }
         aCtx.fillStyle = g;
         aCtx.fillRect(0, 0, 256, 256);
+      }
+    }
+    if (settings.style === 'mesh') {
+      meshSecondarySprite = document.createElement('canvas');
+      meshSecondarySprite.width = 256;
+      meshSecondarySprite.height = 256;
+      const mCtx = meshSecondarySprite.getContext('2d');
+      if (mCtx) {
+        const g = mCtx.createRadialGradient(128, 128, 0, 128, 128, 128);
+        g.addColorStop(0, `rgba(${dotR}, ${dotG}, ${dotB}, 0.28)`);
+        g.addColorStop(0.5, `rgba(${glowR}, ${glowG}, ${glowB}, 0.08)`);
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        mCtx.fillStyle = g;
+        mCtx.fillRect(0, 0, 256, 256);
       }
     }
 
@@ -195,6 +216,133 @@ export function HalftoneWaveCanvas({
             ctx.fillStyle = alphaStyles[bucket];
             ctx.beginPath();
             ctx.arc(x, y, 1.15 + (frac - 0.78) * 3.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        return;
+      }
+
+      if (settings.style === 'mesh') {
+        const maxDim = Math.max(width, height);
+        const densityBoost =
+          settings.density === 'dense' ? 1.15 : settings.density === 'sparse' ? 0.85 : 1;
+        const orbs = [
+          {
+            sprite: auroraSprite,
+            x: 0.22 + Math.sin(t * 0.55) * 0.14,
+            y: 0.28 + Math.cos(t * 0.42) * 0.12,
+            r: 0.54 * densityBoost,
+            a: 0.46,
+          },
+          {
+            sprite: meshSecondarySprite || auroraSprite,
+            x: 0.78 + Math.cos(t * 0.48) * 0.12,
+            y: 0.26 + Math.sin(t * 0.62) * 0.1,
+            r: 0.48 * densityBoost,
+            a: 0.36,
+          },
+          {
+            sprite: auroraSprite,
+            x: 0.58 + Math.sin(t * 0.35 + 1.4) * 0.16,
+            y: 0.78 + Math.cos(t * 0.5) * 0.1,
+            r: 0.52 * densityBoost,
+            a: 0.32,
+          },
+          {
+            sprite: meshSecondarySprite || auroraSprite,
+            x: 0.18 + Math.cos(t * 0.4 + 2.2) * 0.1,
+            y: 0.82 + Math.sin(t * 0.45) * 0.08,
+            r: 0.42 * densityBoost,
+            a: 0.25,
+          },
+        ];
+
+        const prevComposite = ctx.globalCompositeOperation;
+        ctx.globalCompositeOperation = 'screen';
+        for (const orb of orbs) {
+          if (!orb.sprite) continue;
+          const rad = maxDim * orb.r;
+          ctx.globalAlpha = Math.min(0.62, orb.a * (subtle ? 0.36 : baseIntensity));
+          ctx.drawImage(
+            orb.sprite,
+            width * orb.x - rad,
+            height * orb.y - rad,
+            rad * 2,
+            rad * 2,
+          );
+        }
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = prevComposite;
+
+        // Subtle fine grain dots across the mesh for depth without noise
+        if (!lowEnd) {
+          const grainStep =
+            settings.density === 'dense' ? 28 : settings.density === 'sparse' ? 44 : 36;
+          const gCols = Math.ceil(width / grainStep) + 1;
+          const gRows = Math.ceil(height / grainStep) + 1;
+          ctx.fillStyle = `rgba(${dotR},${dotG},${dotB},${(0.055 * (subtle ? 0.45 : baseIntensity)).toFixed(3)})`;
+          ctx.beginPath();
+          for (let r = 0; r < gRows; r++) {
+            const y = r * grainStep;
+            for (let c = 0; c < gCols; c++) {
+              const x = c * grainStep;
+              ctx.rect(x, y, 1, 1);
+            }
+          }
+          ctx.fill();
+        }
+        return;
+      }
+
+      if (settings.style === 'grid') {
+        const cell =
+          settings.density === 'dense'
+            ? 28
+            : settings.density === 'sparse'
+              ? 48
+              : 38;
+        const lineAlpha = Math.min(0.14, 0.055 * (subtle ? 0.45 : baseIntensity));
+        ctx.strokeStyle = `rgba(${dotR},${dotG},${dotB},${lineAlpha.toFixed(3)})`;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let x = 0.5; x <= width; x += cell) {
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, height);
+        }
+        for (let y = 0.5; y <= height; y += cell) {
+          ctx.moveTo(0, y);
+          ctx.lineTo(width, y);
+        }
+        ctx.stroke();
+
+        // Breathing dot intersections with soft radial glow pulse
+        const cx = width * (0.5 + Math.sin(t * 0.45) * 0.08);
+        const cy = height * (0.38 + Math.cos(t * 0.38) * 0.08);
+        const maxDist = Math.max(width, height) * 0.65;
+        let lastGridBucket = -1;
+        for (let y = 0; y <= height; y += cell) {
+          for (let x = 0; x <= width; x += cell) {
+            const dx = x - cx;
+            const dy = y - cy;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            const falloff = Math.max(0, 1 - dist / maxDist);
+            const wave = 0.5 + 0.5 * Math.sin(dist * 0.014 - t * 2.1);
+            const alpha = Math.min(
+              0.72,
+              (0.06 + falloff * falloff * (0.24 + wave * 0.28)) * alphaScale,
+            );
+            if (alpha < 0.04) continue;
+            const bucket = Math.max(
+              1,
+              Math.min(ALPHA_BUCKETS, Math.round((alpha / 0.95) * ALPHA_BUCKETS)),
+            );
+            if (bucket !== lastGridBucket) {
+              ctx.fillStyle = alphaStyles[bucket];
+              lastGridBucket = bucket;
+            }
+            const r = 1 + falloff * 1.1;
+            ctx.beginPath();
+            ctx.arc(x, y, r, 0, Math.PI * 2);
             ctx.fill();
           }
         }
@@ -319,6 +467,10 @@ export function HalftoneWaveCanvas({
       if (auroraSprite) {
         auroraSprite.width = 0;
         auroraSprite.height = 0;
+      }
+      if (meshSecondarySprite) {
+        meshSecondarySprite.width = 0;
+        meshSecondarySprite.height = 0;
       }
     };
   }, [settings, subtle, lowEnd, maxDpr, fpsCap]);

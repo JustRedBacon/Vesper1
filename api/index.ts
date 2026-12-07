@@ -14,6 +14,7 @@ import {
   type ChatUserProfile,
 } from "./_chatStore.ts";
 import { registerGameRoutes } from "./_games/routes.ts";
+import { registerPlayableRoutes } from "./_playablesRoutes.ts";
 import {
   IS_VERCEL,
   ROOT_DIR,
@@ -3140,6 +3141,7 @@ export function createApp() {
   });
 
   // 2. Game Catalog, Cover Art, Shims & Hosting Routes (modularized under api/_games/)
+  registerPlayableRoutes(app);
   registerGameRoutes(app, { isProduction, distDir });
 
   app.use(

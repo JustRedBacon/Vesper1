@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { NormalizedGame, Raw55GmsEntry } from "./types.ts";
-import { ORDERED_GAME_CATEGORIES } from "./types.ts";
+import type { GameSource, NormalizedGame, Raw55GmsEntry } from "./types.ts";
+import { ORDERED_GAME_CATEGORIES, ORDERED_GAME_SOURCES } from "./types.ts";
 import { FEATURED_SLUGS } from "./lists/featured.ts";
 import { CUSTOM_GAMES } from "./lists/custom.ts";
 import {
@@ -59,6 +59,72 @@ export function recordGamePlay(slug: string): number {
   playStats[slug] = (playStats[slug] || 0) + 1;
   savePlayStats();
   return playStats[slug];
+}
+
+async function fetchJsonWithMirrors<T>(urls: string[], timeoutMs = 9_000): Promise<T | null> {
+  for (const url of urls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, {
+        signal: controller.signal,
+        headers: { "User-Agent": "VesperArcade/3.0" },
+      });
+      clearTimeout(timer);
+      if (!resp.ok) continue;
+      return (await resp.json()) as T;
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+async function fetchTextWithMirrors(urls: string[], timeoutMs = 9_000): Promise<string | null> {
+  for (const url of urls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, {
+        signal: controller.signal,
+        headers: { "User-Agent": "VesperArcade/3.0" },
+      });
+      clearTimeout(timer);
+      if (!resp.ok) continue;
+      return await resp.text();
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+function formatDisplayTitle(raw: string): string {
+  const clean = raw
+    .replace(/&amp;/gi, "&")
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  // Only auto-title-case strings that are entirely lowercase (e.g., Seraph)
+  if (clean === clean.toLowerCase()) {
+    return clean.replace(/\b([a-z])/g, (m) => m.toUpperCase());
+  }
+  return clean;
+}
+
+function mapExternalCategory(rawCat: string | undefined, name: string, folder: string): string {
+  const c = String(rawCat || "").trim().toLowerCase();
+  if (c === "driving" || c === "racing") return "Racing & Driving";
+  if (c === "fps" || c === "shooter" || c === "combat" || c === "fighting") return "Shooter & Combat";
+  if (c === "puzzle" || c === "strategy" || c === "board" || c === "card") return "Puzzle & Strategy";
+  if (c === "platformer" || c === "runner" || c === "parkour") return "Platformer & Runner";
+  if (c === "sports") return "Sports";
+  if (c === "idle" || c === "sandbox" || c === "simulation" || c === "tycoon" || c === "clicker") {
+    return "Simulation & Idle";
+  }
+  return classifyGame(name, folder);
 }
 
 export async function getRawCatalog(): Promise<Raw55GmsEntry[]> {
@@ -121,39 +187,131 @@ export async function getRawCatalog(): Promise<Raw55GmsEntry[]> {
   }
 }
 
+interface RawGnMathEntry {
+  id: number;
+  name: string;
+  cover?: string;
+  url?: string;
+  author?: string;
+  special?: string[];
+}
+
+async function fetchGnMathEntries(): Promise<RawGnMathEntry[]> {
+  const data = await fetchJsonWithMirrors<RawGnMathEntry[]>([
+    "https://cdn.jsdelivr.net/gh/gn-math/assets@main/zones.json",
+    "https://fastly.jsdelivr.net/gh/gn-math/assets@main/zones.json",
+    "https://raw.githubusercontent.com/gn-math/assets/main/zones.json",
+  ]);
+  if (!Array.isArray(data)) return [];
+  return data.filter((item) => {
+    if (!item || typeof item !== "object") return false;
+    if (typeof item.id === "number" && item.id < 0) return false;
+    const name = String(item.name || "").trim();
+    const url = String(item.url || "").trim();
+    if (!name || !url) return false;
+    if (/^\[\!\]|suggest games|discord\.gg/i.test(name)) return false;
+    if (/^https?:\/\//i.test(url) && !url.includes("{HTML_URL}")) return false;
+    return url.includes("{HTML_URL}/");
+  });
+}
+
+interface RawSeraphEntry {
+  name: string;
+  href: string;
+  thumb: string;
+  genre: string;
+}
+
+async function fetchSeraphEntries(): Promise<RawSeraphEntry[]> {
+  const html = await fetchTextWithMirrors([
+    "https://cdn.jsdelivr.net/gh/a456pur/seraph@main/games/index.html",
+    "https://fastly.jsdelivr.net/gh/a456pur/seraph@main/games/index.html",
+    "https://raw.githubusercontent.com/a456pur/seraph/main/games/index.html",
+  ]);
+  if (!html) return [];
+
+  const out: RawSeraphEntry[] = [];
+  const cardRe =
+    /<a\b[^>]*href="([^"]+)"[^>]*>\s*<div\b[^>]*class="button"[^>]*style="[^"]*background-image:\s*url\(['"]?([^'")]+)['"]?\)[^"]*"[^>]*>[\s\S]*?<h2[^>]*>([\s\S]*?)<\/h2>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = cardRe.exec(html)) !== null) {
+    const href = (m[1] || "").trim().replace(/^\.?\//, "");
+    const rawThumb = (m[2] || "").trim();
+    const rawName = (m[3] || "").replace(/<[^>]+>/g, "").trim();
+    if (!href || !rawName || href.includes("..") || /^https?:/i.test(href)) continue;
+
+    const genreMatch = /data-genre="([^"]+)"/i.exec(m[0]);
+    const genre = genreMatch ? genreMatch[1].trim() : "";
+
+    let thumb = "";
+    if (rawThumb.startsWith("../")) {
+      thumb = `/_seraph/${rawThumb.replace(/^\.\.\//, "")}`;
+    } else if (rawThumb.startsWith("/")) {
+      thumb = `/_seraph${rawThumb}`;
+    } else if (rawThumb && !/^https?:/i.test(rawThumb)) {
+      thumb = `/_seraph/games/${rawThumb}`;
+    }
+
+    out.push({
+      name: formatDisplayTitle(rawName),
+      href,
+      thumb,
+      genre,
+    });
+  }
+  return out;
+}
+
+interface RawTglscEntry {
+  id: string;
+  title: string;
+  category?: string;
+  slug: string;
+  thumbnail?: string;
+  game_url?: string;
+  embed_url?: string;
+}
+
+async function fetchTglscEntries(): Promise<RawTglscEntry[]> {
+  const data = await fetchJsonWithMirrors<{ success?: boolean; data?: RawTglscEntry[] }>([
+    "https://glseries.net/api/cdn",
+  ]);
+  if (!data || !Array.isArray(data.data)) return [];
+  return data.data.filter(
+    (item) =>
+      item &&
+      typeof item.title === "string" &&
+      item.title.trim().length > 0 &&
+      typeof item.game_url === "string" &&
+      item.game_url.startsWith("/assets/"),
+  );
+}
+
 async function fetchChilibowlEntries(): Promise<
   Array<{ name: string; href: string }>
 > {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8_000);
-  try {
-    const resp = await fetch(`${CHILIBOWL_RAW_BASE}/index.html`, {
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!resp.ok) return [];
-    const html = await resp.text();
-    const out: Array<{ name: string; href: string }> = [];
-    for (const m of html.matchAll(/<a\s+href="([^"]+)"[^>]*>([^<]+)<\/a>/gi)) {
-      const href = (m[1] || "").trim().replace(/^\/+/, "");
-      const name = (m[2] || "").replace(/\s+/g, " ").trim();
-      if (
-        !href ||
-        !name ||
-        href.includes("..") ||
-        /^https?:/i.test(href) ||
-        /^mailto:/i.test(href) ||
-        /credits\.html|mediamisc|github/i.test(href)
-      ) {
-        continue;
-      }
-      out.push({ name, href });
+  const html = await fetchTextWithMirrors(
+    [`${CHILIBOWL_RAW_BASE}/index.html`],
+    7_000,
+  );
+  if (!html) return [];
+  const out: Array<{ name: string; href: string }> = [];
+  for (const m of html.matchAll(/<a\s+href="([^"]+)"[^>]*>([^<]+)<\/a>/gi)) {
+    const href = (m[1] || "").trim().replace(/^\/+/, "");
+    const name = (m[2] || "").replace(/\s+/g, " ").trim();
+    if (
+      !href ||
+      !name ||
+      href.includes("..") ||
+      /^https?:/i.test(href) ||
+      /^mailto:/i.test(href) ||
+      /credits\.html|mediamisc|github/i.test(href)
+    ) {
+      continue;
     }
-    return out;
-  } catch {
-    clearTimeout(timer);
-    return [];
+    out.push({ name, href });
   }
+  return out;
 }
 
 export async function getCatalog(): Promise<NormalizedGame[]> {
@@ -165,12 +323,24 @@ export async function getCatalog(): Promise<NormalizedGame[]> {
     }));
   }
 
-  const [rawListRes, chilibowlRes] = await Promise.allSettled([
+  const [
+    rawListRes,
+    gnMathRes,
+    seraphRes,
+    tglscRes,
+    chilibowlRes,
+  ] = await Promise.allSettled([
     getRawCatalog(),
+    fetchGnMathEntries(),
+    fetchSeraphEntries(),
+    fetchTglscEntries(),
     fetchChilibowlEntries(),
   ]);
 
   const rawList = rawListRes.status === "fulfilled" ? rawListRes.value : [];
+  const gnMathList = gnMathRes.status === "fulfilled" ? gnMathRes.value : [];
+  const seraphList = seraphRes.status === "fulfilled" ? seraphRes.value : [];
+  const tglscList = tglscRes.status === "fulfilled" ? tglscRes.value : [];
   const chilibowlList = chilibowlRes.status === "fulfilled" ? chilibowlRes.value : [];
 
   const seenSlugs = new Set<string>();
@@ -202,13 +372,16 @@ export async function getCatalog(): Promise<NormalizedGame[]> {
     return true;
   };
 
-  // 0. Custom & proxy-launched games (managed in api/_games/lists/custom.ts)
+  // 0. Vesper Modded & Custom Games (dedicated Modded section)
   for (const custom of CUSTOM_GAMES) {
     registerGame({
       slug: custom.slug,
       name: custom.name,
       author: custom.author,
       category: custom.category,
+      source: custom.source ?? "modded",
+      isModded: custom.isModded ?? true,
+      modBadge: custom.modBadge,
       image: custom.image,
       preview: custom.preview,
       playUrl: custom.playUrl,
@@ -237,8 +410,9 @@ export async function getCatalog(): Promise<NormalizedGame[]> {
     registerGame({
       slug: baseSlug,
       name: raw.name.trim(),
-      author: (raw.author || "Arcade Archive").trim(),
+      author: (raw.author || "55GMS Archive").trim(),
       category: classifyGame(raw.name, resolved.folder),
+      source: "55gms",
       image: (raw.image || "").replace(
         /^https:\/\/cdn\.jsdelivr\.net\/gh\/55gms\/assets@/i,
         "/_assets_cdn/",
@@ -252,7 +426,78 @@ export async function getCatalog(): Promise<NormalizedGame[]> {
     });
   }
 
-  // 2. CBGamesdev/chilibowlflash (HTML, Ruffle Flash, GBA/N64/SNES/DS - deduplicated)
+  // 2. gn-math library (800+ ports, deduplicated against 55GMS)
+  for (const item of gnMathList) {
+    const cleanName = formatDisplayTitle(item.name);
+    const htmlRel = String(item.url || "")
+      .replace(/^\{HTML_URL\}\/+/i, "")
+      .replace(/^\/+/, "");
+    if (!htmlRel || htmlRel.includes("..")) continue;
+
+    const rawCover = String(item.cover || "").trim();
+    const coverUrl = rawCover.includes("{COVER_URL}/")
+      ? `/_gn_covers/${rawCover.replace(/^\{COVER_URL\}\/+/i, "").replace(/^\/+/, "")}`
+      : "";
+
+    const baseSlug = slugify(cleanName);
+    registerGame({
+      slug: baseSlug,
+      name: cleanName,
+      author: (item.author || "gn-math").trim(),
+      category: classifyGame(cleanName, htmlRel),
+      source: "gn-math",
+      image: coverUrl,
+      playUrl: `/_gn_html/${htmlRel}`,
+      folder: `gn-${item.id}`,
+      featured: FEATURED_SLUGS.has(baseSlug),
+      isExternal: false,
+    });
+  }
+
+  // 3. Seraph library (~472 games, deduplicated)
+  for (const item of seraphList) {
+    const baseSlug = slugify(item.name);
+    registerGame({
+      slug: baseSlug,
+      name: item.name,
+      author: "Seraph Archive",
+      category: mapExternalCategory(item.genre, item.name, item.href),
+      source: "seraph",
+      image: item.thumb,
+      playUrl: `/_seraph/games/${item.href}`,
+      folder: item.href.split("/")[0] || baseSlug,
+      featured: FEATURED_SLUGS.has(baseSlug),
+      isExternal: false,
+    });
+  }
+
+  // 4. TGLSC-CDN library (~201 games, deduplicated)
+  for (const item of tglscList) {
+    const cleanName = formatDisplayTitle(item.title);
+    const gameRel = String(item.game_url || "").replace(/^\/+/, "");
+    if (!gameRel || gameRel.includes("..")) continue;
+    const playPath = gameRel.endsWith("/") ? `${gameRel}index.html` : gameRel;
+    const thumbRel = String(item.thumbnail || "").trim();
+    const coverUrl = thumbRel.startsWith("/assets/")
+      ? `/_tglsc${thumbRel}`
+      : "";
+
+    const baseSlug = slugify(item.slug || cleanName);
+    registerGame({
+      slug: baseSlug,
+      name: cleanName,
+      author: "TGLSC CDN",
+      category: mapExternalCategory(item.category, cleanName, baseSlug),
+      source: "tglsc",
+      image: coverUrl,
+      playUrl: `/_tglsc/${playPath}`,
+      folder: baseSlug,
+      featured: FEATURED_SLUGS.has(baseSlug),
+      isExternal: false,
+    });
+  }
+
+  // 5. CBGamesdev/chilibowlflash (HTML, Ruffle Flash, GBA/N64/SNES/DS - deduplicated)
   for (const item of chilibowlList) {
     const cleanHref = item.href.replace(/^\/+/, "");
     const isSwf = /\.swf$/i.test(cleanHref);
@@ -265,6 +510,7 @@ export async function getCatalog(): Promise<NormalizedGame[]> {
       name: item.name,
       author: "ChiliBowl Flash",
       category: classifyGame(item.name, cleanHref),
+      source: "flash",
       image: "",
       playUrl,
       folder: cleanHref.split("/")[0] || baseSlug,
@@ -273,7 +519,7 @@ export async function getCatalog(): Promise<NormalizedGame[]> {
     });
   }
 
-  // 3. Steve-Tech/Offline-Flash-Games (Ruffle SWF archive - managed in api/_games/lists/flash.ts)
+  // 6. Steve-Tech/Offline-Flash-Games (Ruffle SWF archive - deduplicated)
   for (const swf of OFFLINE_FLASH_GAMES) {
     const baseSlug = slugify(swf.name);
     registerGame({
@@ -281,6 +527,7 @@ export async function getCatalog(): Promise<NormalizedGame[]> {
       name: swf.name,
       author: "Flash Archive",
       category: classifyGame(swf.name, swf.file),
+      source: "flash",
       image: "",
       playUrl: `/api/flash-player?src=${encodeURIComponent(`/_flash/${swf.file}`)}&title=${encodeURIComponent(swf.name)}`,
       folder: "flash",
@@ -289,7 +536,7 @@ export async function getCatalog(): Promise<NormalizedGame[]> {
     });
   }
 
-  // 4. ellieeet123/ellieeet123.github.io (Ruffle SWF classics - managed in api/_games/lists/flash.ts)
+  // 7. ellieeet123/ellieeet123.github.io (Ruffle SWF classics - deduplicated)
   for (const swf of ELLIEEET_FLASH_GAMES) {
     const baseSlug = slugify(swf.name);
     registerGame({
@@ -297,6 +544,7 @@ export async function getCatalog(): Promise<NormalizedGame[]> {
       name: swf.name,
       author: "Ellieeet Archive",
       category: classifyGame(swf.name, swf.file),
+      source: "flash",
       image: "",
       playUrl: `/api/flash-player?src=${encodeURIComponent(`/_ellieeet/ruffle-demo/swfs/${swf.file}`)}&title=${encodeURIComponent(swf.name)}`,
       folder: "ellieeet",
@@ -319,4 +567,16 @@ export function getCategoryCounts(games: NormalizedGame[]) {
     name,
     count: name === "All" ? games.length : categoryCounts.get(name) || 0,
   }));
+}
+
+export function getSourceCounts(games: NormalizedGame[]) {
+  const counts = new Map<GameSource, number>();
+  for (const g of games) {
+    counts.set(g.source, (counts.get(g.source) || 0) + 1);
+  }
+  return ORDERED_GAME_SOURCES.map((s) => ({
+    id: s.id,
+    label: s.label,
+    count: counts.get(s.id) || 0,
+  })).filter((s) => s.count > 0 || s.id === "modded");
 }

@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { server as wisp } from "@mercuryworkshop/wisp-js/server";
 import { createApp } from "./api/index.ts";
 import { chatStore, ChatServiceError } from "./api/_chatStore.ts";
+import { playablesStore } from "./api/_playablesStore.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -141,6 +142,57 @@ function setupChatWebSocket(server: http.Server) {
   return wss;
 }
 
+function setupPlayablesWebSocket() {
+  const wss = new WebSocketServer({ noServer: true });
+  const subscriptions = new Map<WebSocket, string | null>();
+
+  playablesStore.subscribe((event) => {
+    const payload = JSON.stringify(event);
+    for (const [ws, watchedCode] of subscriptions.entries()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (event.type === "rooms:list") {
+        ws.send(payload);
+      } else if (event.type === "room:updated" && watchedCode === event.room.code) {
+        ws.send(payload);
+      } else if (event.type === "room:closed" && watchedCode === event.code) {
+        ws.send(payload);
+      }
+    }
+  });
+
+  wss.on("connection", (ws) => {
+    subscriptions.set(ws, null);
+    ws.send(
+      JSON.stringify({
+        type: "rooms:list",
+        rooms: playablesStore.listPublicRooms(),
+      }),
+    );
+
+    ws.on("message", (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+        if (msg.type === "ping") {
+          ws.send(JSON.stringify({ type: "pong" }));
+        } else if (msg.type === "subscribe" && typeof msg.code === "string") {
+          const code = msg.code.trim().toUpperCase().slice(0, 8);
+          subscriptions.set(ws, code || null);
+        } else if (msg.type === "unsubscribe") {
+          subscriptions.set(ws, null);
+        }
+      } catch {
+        // Ignore malformed packets
+      }
+    });
+
+    ws.on("close", () => {
+      subscriptions.delete(ws);
+    });
+  });
+
+  return wss;
+}
+
 async function startLocalServer() {
   const port = Number(process.env.PORT || 3000);
   const isProduction = process.env.NODE_ENV === "production";
@@ -162,8 +214,9 @@ async function startLocalServer() {
 
   const server = http.createServer(app);
   const chatWss = setupChatWebSocket(server);
+  const playablesWss = setupPlayablesWebSocket();
 
-  // Tunnel MercuryWorkshop epoxy-tls streams over Wisp and Vesper Chat over /ws/chat
+  // Tunnel MercuryWorkshop epoxy-tls streams over Wisp, Chat over /ws/chat, Playables over /ws/playables
   server.on("upgrade", (req, socket, head) => {
     const reqUrl = req.url || "";
     if (reqUrl.startsWith("/wisp/")) {
@@ -173,6 +226,12 @@ async function startLocalServer() {
     if (reqUrl === "/ws/chat" || reqUrl.startsWith("/ws/chat?")) {
       chatWss.handleUpgrade(req, socket, head, (ws) => {
         chatWss.emit("connection", ws, req);
+      });
+      return;
+    }
+    if (reqUrl === "/ws/playables" || reqUrl.startsWith("/ws/playables?")) {
+      playablesWss.handleUpgrade(req, socket, head, (ws) => {
+        playablesWss.emit("connection", ws, req);
       });
       return;
     }

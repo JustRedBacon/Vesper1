@@ -1,7 +1,13 @@
 import type { Express, NextFunction, Request, Response } from "express";
 import fs from "node:fs";
 import path from "node:path";
-import { getCatalog, getCategoryCounts, getRawCatalog, recordGamePlay } from "./catalog.ts";
+import {
+  getCatalog,
+  getCategoryCounts,
+  getRawCatalog,
+  getSourceCounts,
+  recordGamePlay,
+} from "./catalog.ts";
 import { renderGameCoverSvg } from "./covers.ts";
 import {
   CLEAN_AD_JS_SHIM,
@@ -102,12 +108,17 @@ export function registerGameRoutes(
       const games = await getCatalog();
       const hostedGames = games.filter((g) => !g.isExternal);
       const categories = getCategoryCounts(hostedGames);
+      const sources = getSourceCounts(hostedGames);
 
       const q = String(req.query.q || "").trim().toLowerCase();
       const category = String(req.query.category || "All");
+      const source = String(req.query.source || "all").toLowerCase();
       const includeExternal = req.query.includeExternal === "1";
 
       let filtered = includeExternal ? games : hostedGames;
+      if (source && source !== "all") {
+        filtered = filtered.filter((g) => g.source === source);
+      }
       if (category && category !== "All") {
         filtered = filtered.filter((g) => g.category === category);
       }
@@ -124,7 +135,8 @@ export function registerGameRoutes(
         total: games.length,
         hostedCount: hostedGames.length,
         categories,
-        sourceRepo: "catalog",
+        sources,
+        sourceRepo: "catalog-v3",
       });
     } catch (error) {
       const message =
@@ -392,6 +404,103 @@ export function registerGameRoutes(
     const rel = req.path.replace(/^\/+/, "");
     if (!rel || rel.includes("..")) return next();
     const ok = await serveRepoProxyAsset("ellieeet123/ellieeet123.github.io", "main", rel, req, res);
+    if (!ok && !res.headersSent) next();
+  });
+
+  // gn-math/covers same-origin cover proxy
+  app.use("/_gn_covers", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    const rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+    const ok = await serveRepoProxyAsset("gn-math/covers", "main", rel, req, res);
+    if (!ok && !res.headersSent) next();
+  });
+
+  // gn-math/assets same-origin asset proxy
+  app.use("/_gn_assets", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    const rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+    const ok = await serveRepoProxyAsset("gn-math/assets", "main", rel, req, res);
+    if (!ok && !res.headersSent) next();
+  });
+
+  // gn-math/html same-origin game proxy
+  app.use("/_gn_html", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    let rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+    if (rel.endsWith("/")) rel += "index.html";
+    const ok = await serveRepoProxyAsset("gn-math/html", "main", rel, req, res, (html) =>
+      html
+        .replace(/\{COVER_URL\}/g, "/_gn_covers")
+        .replace(/\{HTML_URL\}/g, "/_gn_html")
+        .replace(
+          /https:\/\/cdn\.jsdelivr\.net\/gh\/gn-math\/assets@main\//gi,
+          "/_gn_assets/",
+        )
+        .replace(
+          /https:\/\/cdn\.jsdelivr\.net\/gh\/gn-math\/covers@main\//gi,
+          "/_gn_covers/",
+        )
+        .replace(
+          /https:\/\/cdn\.jsdelivr\.net\/gh\/gn-math\/html@main\//gi,
+          "/_gn_html/",
+        ),
+    );
+    if (!ok && !res.headersSent) next();
+  });
+
+  // a456pur/seraph same-origin game & thumbnail proxy
+  app.use("/_seraph", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    let rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..")) return next();
+    if (rel.endsWith("/")) rel += "index.html";
+    if (!path.extname(rel)) rel += "/index.html";
+    const ok = await serveRepoProxyAsset("a456pur/seraph", "main", rel, req, res, (html) =>
+      html
+        .replace(/(["'])\/storage\//g, "$1/_seraph/storage/")
+        .replace(/(["'])\/images\//g, "$1/_seraph/images/")
+        .replace(/(["'])\/games\//g, "$1/_seraph/games/"),
+    );
+    if (!ok && !res.headersSent) next();
+  });
+
+  // tglsc/TGLSC-CDN (glseries.net) same-origin game & thumbnail proxy
+  app.use("/_tglsc", async (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    let rel = req.path.replace(/^\/+/, "");
+    if (!rel || rel.includes("..") || !rel.startsWith("assets/")) return next();
+    if (rel.endsWith("/")) rel += "index.html";
+    if (!path.extname(rel)) rel += "/index.html";
+
+    const targetUrl = `https://glseries.net/${rel}`;
+    const isHtml = /\.html?$/i.test(rel);
+    if (isHtml) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12_000);
+      try {
+        const upstream = await fetch(targetUrl, {
+          signal: controller.signal,
+          headers: { "User-Agent": "VesperArcade/3.0" },
+        });
+        clearTimeout(timer);
+        if (!upstream.ok) return next();
+        const body = await upstream.text();
+        const transformed = rewriteGameHtml(
+          body.replace(/(["'])\/assets\//g, "$1/_tglsc/assets/"),
+        );
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.setHeader("Cache-Control", "public, max-age=600");
+        return res.status(200).send(transformed);
+      } catch {
+        clearTimeout(timer);
+        return next();
+      }
+    }
+
+    const ok = await streamUpstream(targetUrl, req, res, getMimeType(rel));
     if (!ok && !res.headersSent) next();
   });
 

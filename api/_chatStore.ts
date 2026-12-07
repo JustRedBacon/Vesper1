@@ -91,10 +91,25 @@ const getOrInitSessionSecret = (): string => {
       const saved = fs.readFileSync(secretKeyFile, "utf8").trim();
       if (saved.length >= 16) return saved;
     }
-    const fresh = crypto.randomBytes(32).toString("hex");
+    const seed =
+      process.env.VERCEL_PROJECT_ID ||
+      process.env.VERCEL_PROJECT_PRODUCTION_URL ||
+      process.env.VERCEL_GIT_REPO_ID ||
+      "";
+    const fresh =
+      IS_VERCEL && seed
+        ? crypto.createHash("sha256").update(`vesper-session:${seed}`).digest("hex")
+        : crypto.randomBytes(32).toString("hex");
     fs.writeFileSync(secretKeyFile, fresh, "utf8");
     return fresh;
   } catch {
+    const seed =
+      process.env.VERCEL_PROJECT_ID ||
+      process.env.VERCEL_PROJECT_PRODUCTION_URL ||
+      "";
+    if (IS_VERCEL && seed) {
+      return crypto.createHash("sha256").update(`vesper-session:${seed}`).digest("hex");
+    }
     return crypto.randomBytes(32).toString("hex");
   }
 };
@@ -172,6 +187,7 @@ class ChatBackendStore {
   private revokedTokenIds = new Map<string, number>();
   private listeners = new Set<(event: ChatBroadcastEvent) => void>();
   private onlineCounts = new Map<string, number>();
+  private httpLastSeen = new Map<string, number>();
   private failedAttempts = new Map<string, { count: number; resetAt: number }>();
 
   constructor() {
@@ -235,7 +251,20 @@ class ChatBackendStore {
   }
 
   getOnlineUids(): string[] {
-    return Array.from(this.onlineCounts.keys());
+    const now = Date.now();
+    const active = new Set<string>(this.onlineCounts.keys());
+    for (const [uid, ts] of this.httpLastSeen.entries()) {
+      if (now - ts <= 45_000) {
+        active.add(uid);
+      } else {
+        this.httpLastSeen.delete(uid);
+      }
+    }
+    return Array.from(active);
+  }
+
+  touchHttpPresence(uid: string) {
+    this.httpLastSeen.set(uid, Date.now());
   }
 
   markOnline(uid: string) {
@@ -258,6 +287,8 @@ class ChatBackendStore {
       JSON.stringify({
         uid: account.uid,
         username: account.username,
+        displayName: account.displayName,
+        avatarColor: account.avatarColor,
         jti: crypto.randomBytes(12).toString("hex"),
         iat: Date.now(),
         exp: Date.now() + SESSION_TTL_MS,
@@ -296,7 +327,14 @@ class ChatBackendStore {
       return null;
     }
 
-    let decoded: { uid?: string; jti?: string; exp?: number };
+    let decoded: {
+      uid?: string;
+      username?: string;
+      displayName?: string;
+      avatarColor?: string;
+      jti?: string;
+      exp?: number;
+    };
     try {
       decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
     } catch {
@@ -313,8 +351,26 @@ class ChatBackendStore {
     if (decoded.jti && this.revokedTokenIds.has(decoded.jti)) {
       return null;
     }
-    const account = this.state.accounts[decoded.uid];
-    if (!account) return null;
+    let account = this.state.accounts[decoded.uid];
+    if (!account) {
+      // Serverless cold-start recovery: rehydrate verified signed profile claims
+      const cleanUser = normalizeUsername(decoded.username || "");
+      if (!USERNAME_REGEX.test(cleanUser)) return null;
+      const now = Date.now();
+      account = {
+        uid: decoded.uid,
+        username: cleanUser,
+        displayName: sanitizeDisplayName(decoded.displayName, cleanUser),
+        avatarColor: sanitizeAvatarColor(decoded.avatarColor),
+        bio: "",
+        passwordHash: `locked:${crypto.randomBytes(32).toString("hex")}`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.state.accounts[decoded.uid] = account;
+      this.persist();
+    }
+    this.touchHttpPresence(account.uid);
     return toPublicProfile(account);
   }
 

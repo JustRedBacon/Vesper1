@@ -1,3 +1,11 @@
+export type GameSource =
+  | "modded"
+  | "55gms"
+  | "gn-math"
+  | "seraph"
+  | "tglsc"
+  | "flash";
+
 export interface Raw55GmsEntry {
   name: string;
   url?: string;
@@ -12,6 +20,9 @@ export interface NormalizedGame {
   name: string;
   author: string;
   category: string;
+  source: GameSource;
+  isModded?: boolean;
+  modBadge?: string;
   image: string;
   preview?: string;
   playUrl: string;
@@ -28,6 +39,9 @@ export interface CustomGameEntry {
   name: string;
   author: string;
   category: string;
+  source?: GameSource;
+  isModded?: boolean;
+  modBadge?: string;
   image: string;
   preview?: string;
   playUrl: string;
@@ -53,3 +67,12 @@ export const ORDERED_GAME_CATEGORIES = [
   "Shooter & Combat",
   "Simulation & Idle",
 ] as const;
+
+export const ORDERED_GAME_SOURCES: Array<{ id: GameSource; label: string }> = [
+  { id: "modded", label: "Modded" },
+  { id: "55gms", label: "55GMS" },
+  { id: "gn-math", label: "gn-math" },
+  { id: "seraph", label: "Seraph" },
+  { id: "tglsc", label: "TGLSC" },
+  { id: "flash", label: "Flash" },
+];

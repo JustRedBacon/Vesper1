@@ -21,6 +21,7 @@ import {
   COLOR_PALETTE_IDS,
   DEFAULT_BACKGROUND_SETTINGS,
   PALETTE_CONFIGS,
+  THEME_PRESETS,
   type BackdropDensity,
   type BackdropIntensity,
   type BackdropSpeed,
@@ -53,6 +54,8 @@ interface SettingsViewProps {
 }
 
 const STYLE_OPTIONS: { id: BackdropStyle; label: string }[] = [
+  { id: 'mesh', label: 'Ambient Mesh' },
+  { id: 'grid', label: 'Dot Grid' },
   { id: 'halftone', label: 'Halftone Waves' },
   { id: 'orbital', label: 'Orbital Rings' },
   { id: 'aurora', label: 'Aurora Glow' },
@@ -517,6 +520,48 @@ export function SettingsView({
           </div>
 
           <div className="space-y-2">
+            <p className="text-xs font-medium text-[#cbc7e3]">One-Click Presets</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {THEME_PRESETS.map((preset) => {
+                const pal = PALETTE_CONFIGS[preset.settings.palette] || PALETTE_CONFIGS.fern;
+                const isActive =
+                  backgroundSettings.style === preset.settings.style &&
+                  backgroundSettings.palette === preset.settings.palette &&
+                  backgroundSettings.speed === preset.settings.speed &&
+                  backgroundSettings.intensity === preset.settings.intensity;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => onUpdateBackground({ ...preset.settings })}
+                    className={`group flex items-start gap-2.5 p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-[rgb(var(--vesper-glow-rgb)/0.16)] border-[rgb(var(--vesper-glow-rgb)/0.5)]'
+                        : 'bg-white/[0.035] border-white/[0.08] hover:bg-white/[0.07] hover:border-white/[0.16]'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="w-8 h-8 rounded-lg shrink-0 border border-white/15 shadow-inner mt-0.5"
+                      style={{
+                        background: `radial-gradient(circle at 30% 30%, ${pal.swatch}99, ${pal.stops[0]} 55%, ${pal.stops[2]} 100%)`,
+                      }}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-xs font-semibold text-white truncate">
+                        {preset.name}
+                      </span>
+                      <span className="block text-[11px] text-[#9e9bb8] line-clamp-1 mt-0.5">
+                        {preset.description}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2">
             <p className="text-xs font-medium text-[#cbc7e3]">Pattern Style</p>
             {renderSegmented(STYLE_OPTIONS, backgroundSettings.style, (style) =>
               onUpdateBackground({ ...backgroundSettings, style }),
@@ -808,7 +853,7 @@ export function SettingsView({
           </motion.button>
         </section>
 
-        {/* Vesper V2 Release Summary */}
+        {/* Vesper V3 Release Summary */}
         <section className="pt-5 border-t border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <p className="text-sm font-medium text-white">

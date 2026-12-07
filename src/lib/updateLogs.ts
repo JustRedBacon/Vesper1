@@ -5,9 +5,21 @@ export interface UpdateRelease {
   highlights: string[];
 }
 
-export const VESPER_CURRENT_VERSION = '2.0';
+export const VESPER_CURRENT_VERSION = '3.0';
 
 export const VESPER_UPDATE_LOGS: UpdateRelease[] = [
+  {
+    version: 'Vesper 3.0',
+    date: 'December 7, 2026',
+    headline: 'Massive Multi-Source Game Expansion, Modded Section, V3 UI & Presets, and Reliable Chat',
+    highlights: [
+      'Added full same-origin support for gn-math (800+ ports with covers), Seraph (~470 games with thumbnails), and TGLSC-CDN (~200 games) — automatically deduplicated against 55GMS and Flash so no game appears twice.',
+      'Organized the Games browser with clean segmented source tabs (All, Modded, 55GMS, gn-math, Seraph, TGLSC, Flash) with live counts and crisp 16:10 landscape artwork cards.',
+      'Created a dedicated Modded Games section showcasing Monkey Mart (Infinite Money) with its isolated save, 4-byte-aligned Lua scanner, and cloud proxy launches.',
+      'Introduced V3 Themes, Ambient Mesh & Dot Grid animated backgrounds, Fern Obsidian and Sumi Carbon palettes, one-click theme presets, and a stepped welcome setup.',
+      'Fixed Chat session persistence and serverless cold-start recovery so accounts stay signed in, online presence works via HTTP polling, and sync errors display a retry bar.',
+    ],
+  },
   {
     version: 'Vesper 2.0',
     date: 'December 2, 2026',

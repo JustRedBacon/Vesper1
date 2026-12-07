@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Bot,
   Clock,
+  Dices,
   EyeOff,
   Gamepad2,
   Globe,
@@ -26,6 +27,7 @@ export interface WorkspaceTab {
   kind:
     | 'home'
     | 'games'
+    | 'playables'
     | 'music'
     | 'youtube'
     | 'ai'
@@ -87,6 +89,8 @@ export function TopTabBar({
         return <Home className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
       case 'games':
         return <Gamepad2 className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-90" aria-hidden="true" />;
+      case 'playables':
+        return <Dices className="w-3.5 h-3.5 shrink-0 text-[var(--vesper-accent)] opacity-95" aria-hidden="true" />;
       case 'music':
         return <Music className="w-3.5 h-3.5 shrink-0 text-emerald-300/90" aria-hidden="true" />;
       case 'youtube':
@@ -196,11 +200,11 @@ export function TopTabBar({
             <button
               type="button"
               onClick={onOpenUpdateLogs}
-              title="Vesper V2 Update Logs"
+              title="Vesper V3 Update Logs"
               className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg text-xs font-medium text-[#d4d0ea] hover:text-white bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.09] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5 text-[var(--vesper-accent)] shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">V2 Logs</span>
+              <span className="hidden sm:inline">V3 Logs</span>
             </button>
           )}
 

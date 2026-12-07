@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import {
   Bot,
   Clock,
+  Dices,
   Gamepad2,
   Globe,
   Home,
@@ -18,6 +19,7 @@ import {
 export type DockSection =
   | 'home'
   | 'games'
+  | 'playables'
   | 'chat'
   | 'music'
   | 'youtube'
@@ -50,6 +52,11 @@ export function BottomDock({
       id: 'games',
       label: 'Games',
       icon: <Gamepad2 className="w-4 h-4 shrink-0" aria-hidden="true" />,
+    },
+    {
+      id: 'playables',
+      label: 'Playables',
+      icon: <Dices className="w-4 h-4 shrink-0 text-[var(--vesper-accent)]" aria-hidden="true" />,
     },
     {
       id: 'chat',

@@ -1,5 +1,14 @@
-export type BackdropStyle = 'halftone' | 'orbital' | 'aurora' | 'minimal';
-export type ColorBackdropPalette = 'vesper' | 'indigo' | 'rose' | 'emerald' | 'amber';
+export type BackdropStyle = 'halftone' | 'orbital' | 'aurora' | 'mesh' | 'grid' | 'minimal';
+export type ColorBackdropPalette =
+  | 'vesper'
+  | 'fern'
+  | 'sumi'
+  | 'indigo'
+  | 'slate'
+  | 'rose'
+  | 'emerald'
+  | 'crimson'
+  | 'amber';
 export type CharacterBackdropPalette = 'mario' | 'sonic' | 'link' | 'kirby' | 'pacman';
 export type BackdropPalette = ColorBackdropPalette | CharacterBackdropPalette;
 export type BackdropSpeed = 'off' | 'slow' | 'normal' | 'lively';
@@ -16,13 +25,114 @@ export interface BackgroundSettings {
 }
 
 export const DEFAULT_BACKGROUND_SETTINGS: BackgroundSettings = {
-  style: 'halftone',
-  palette: 'vesper',
-  speed: 'normal',
+  style: 'mesh',
+  palette: 'fern',
+  speed: 'slow',
   density: 'balanced',
   intensity: 'balanced',
   vignette: true,
 };
+
+export interface ThemePreset {
+  id: string;
+  name: string;
+  description: string;
+  settings: BackgroundSettings;
+}
+
+export const THEME_PRESETS: ThemePreset[] = [
+  {
+    id: 'fern-obsidian',
+    name: 'Fern Obsidian',
+    description: 'Deep carbon emerald with soft mint glow',
+    settings: {
+      style: 'mesh',
+      palette: 'fern',
+      speed: 'slow',
+      density: 'balanced',
+      intensity: 'balanced',
+      vignette: true,
+    },
+  },
+  {
+    id: 'sumi-oled',
+    name: 'Sumi Carbon',
+    description: 'Pitch-clean OLED black with lavender accent',
+    settings: {
+      style: 'grid',
+      palette: 'sumi',
+      speed: 'slow',
+      density: 'sparse',
+      intensity: 'subtle',
+      vignette: true,
+    },
+  },
+  {
+    id: 'vesper-classic',
+    name: 'Vesper Violet',
+    description: 'Signature halftone waves in twilight violet',
+    settings: {
+      style: 'halftone',
+      palette: 'vesper',
+      speed: 'normal',
+      density: 'balanced',
+      intensity: 'balanced',
+      vignette: true,
+    },
+  },
+  {
+    id: 'midnight-aurora',
+    name: 'Midnight Aurora',
+    description: 'Drifting northern lights over deep indigo',
+    settings: {
+      style: 'aurora',
+      palette: 'indigo',
+      speed: 'slow',
+      density: 'balanced',
+      intensity: 'vivid',
+      vignette: true,
+    },
+  },
+  {
+    id: 'ocean-slate',
+    name: 'Ocean Slate',
+    description: 'Cool architectural cyan grid for focus',
+    settings: {
+      style: 'orbital',
+      palette: 'slate',
+      speed: 'slow',
+      density: 'sparse',
+      intensity: 'balanced',
+      vignette: true,
+    },
+  },
+  {
+    id: 'crimson-studio',
+    name: 'Crimson Void',
+    description: 'Dark ruby studio mesh with high contrast',
+    settings: {
+      style: 'mesh',
+      palette: 'crimson',
+      speed: 'normal',
+      density: 'balanced',
+      intensity: 'balanced',
+      vignette: true,
+    },
+  },
+  {
+    id: 'pure-minimal',
+    name: 'Battery Clean',
+    description: 'Static gradient for zero GPU overhead',
+    settings: {
+      style: 'minimal',
+      palette: 'sumi',
+      speed: 'off',
+      density: 'sparse',
+      intensity: 'subtle',
+      vignette: false,
+    },
+  },
+];
 
 export interface CharacterThemeMeta {
   name: string;
@@ -42,10 +152,14 @@ export interface PaletteConfig {
 }
 
 export const COLOR_PALETTE_IDS: ColorBackdropPalette[] = [
+  'fern',
+  'sumi',
   'vesper',
   'indigo',
-  'rose',
+  'slate',
   'emerald',
+  'rose',
+  'crimson',
   'amber',
 ];
 
@@ -62,6 +176,24 @@ export function isCharacterPalette(palette: BackdropPalette): palette is Charact
 }
 
 export const PALETTE_CONFIGS: Record<BackdropPalette, PaletteConfig> = {
+  fern: {
+    id: 'fern',
+    label: 'Fern Obsidian',
+    stops: ['#0d1c15', '#08110c', '#040806'],
+    surfaceRgb: [13, 24, 18],
+    dotRgb: [187, 247, 208],
+    glowRgb: [134, 239, 172],
+    swatch: '#86efac',
+  },
+  sumi: {
+    id: 'sumi',
+    label: 'Sumi Carbon',
+    stops: ['#121218', '#0a0a0e', '#050507'],
+    surfaceRgb: [16, 16, 22],
+    dotRgb: [212, 204, 248],
+    glowRgb: [167, 139, 250],
+    swatch: '#a78bfa',
+  },
   vesper: {
     id: 'vesper',
     label: 'Vesper Violet',
@@ -80,6 +212,15 @@ export const PALETTE_CONFIGS: Record<BackdropPalette, PaletteConfig> = {
     glowRgb: [96, 165, 250],
     swatch: '#60a5fa',
   },
+  slate: {
+    id: 'slate',
+    label: 'Ocean Slate',
+    stops: ['#10242c', '#0b181f', '#060d12'],
+    surfaceRgb: [14, 28, 35],
+    dotRgb: [165, 243, 252],
+    glowRgb: [34, 211, 238],
+    swatch: '#22d3ee',
+  },
   rose: {
     id: 'rose',
     label: 'Obsidian Rose',
@@ -97,6 +238,15 @@ export const PALETTE_CONFIGS: Record<BackdropPalette, PaletteConfig> = {
     dotRgb: [178, 238, 216],
     glowRgb: [52, 211, 153],
     swatch: '#34d399',
+  },
+  crimson: {
+    id: 'crimson',
+    label: 'Crimson Void',
+    stops: ['#2a1218', '#190b0f', '#0d0608'],
+    surfaceRgb: [28, 13, 18],
+    dotRgb: [254, 205, 211],
+    glowRgb: [251, 113, 133],
+    swatch: '#fb7185',
   },
   amber: {
     id: 'amber',
@@ -181,7 +331,7 @@ export const PALETTE_CONFIGS: Record<BackdropPalette, PaletteConfig> = {
 
 export function applyThemePalette(paletteId: BackdropPalette) {
   if (typeof document === 'undefined') return;
-  const pal = PALETTE_CONFIGS[paletteId] || PALETTE_CONFIGS.vesper;
+  const pal = PALETTE_CONFIGS[paletteId] || PALETTE_CONFIGS.fern;
   const root = document.documentElement;
   root.dataset.palette = pal.id;
   root.style.setProperty('--vesper-bg-top', pal.stops[0]);
@@ -210,4 +360,3 @@ export const DEFAULT_PROXY_SETTINGS: ProxySettings = {
 
 export type PerformanceMode = 'auto' | 'lite' | 'standard';
 export const DEFAULT_PERFORMANCE_MODE: PerformanceMode = 'auto';
-

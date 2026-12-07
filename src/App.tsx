@@ -13,6 +13,7 @@ import { YouTubeBrowserView } from './components/YouTubeBrowserView';
 import { MusicBrowserView } from './components/MusicBrowserView';
 import { AIBrowserView } from './components/AIBrowserView';
 import { ChatBrowserView } from './components/ChatBrowserView';
+import { PlayablesView } from './components/PlayablesView';
 import { SettingsView } from './components/SettingsView';
 import { BugFixesView } from './components/BugFixesView';
 import { WelcomeModal } from './components/WelcomeModal';
@@ -35,7 +36,7 @@ import {
   applyPerformanceClass,
   resolvePerformanceProfile,
 } from './lib/devicePerformance';
-import type { GameCategory, GameItem, GamesApiResponse } from './types/game';
+import type { GameCategory, GameItem, GamesApiResponse, SourceCount } from './types/game';
 import {
   applyThemePalette,
   DEFAULT_BACKGROUND_SETTINGS,
@@ -64,6 +65,7 @@ const DEFAULT_TABS: WorkspaceTab[] = [{ id: 'home-1', title: 'New tab', kind: 'h
 const VALID_TAB_KINDS = new Set<WorkspaceTab['kind']>([
   'home',
   'games',
+  'playables',
   'favorites',
   'recent',
   'music',
@@ -151,6 +153,7 @@ function VesperWorkspace() {
 
   const [games, setGames] = useState<GameItem[]>([]);
   const [categories, setCategories] = useState<{ name: GameCategory; count: number }[]>([]);
+  const [sources, setSources] = useState<SourceCount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [initialSession] = useState(() => readSessionTabs());
@@ -388,6 +391,7 @@ function VesperWorkspace() {
       const data = (await resp.json()) as GamesApiResponse;
       setGames(data.games || []);
       setCategories(data.categories || []);
+      setSources(data.sources || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load game catalog.');
     } finally {
@@ -647,6 +651,7 @@ function VesperWorkspace() {
       }
       const titleMap: Record<Exclude<DockSection, 'home' | 'proxy' | 'youtube' | 'music' | 'ai'>, string> = {
         games: 'Games',
+        playables: 'Playables',
         chat: 'Chat',
         favorites: 'Favorites',
         recent: 'History',
@@ -754,6 +759,11 @@ function VesperWorkspace() {
     [tabs],
   );
 
+  const openPlayablesTabItem = useMemo(
+    () => tabs.find((t) => t.kind === 'playables') || null,
+    [tabs],
+  );
+
   const residentGameTabIds = useMemo(
     () => new Set(gameAccessOrder.slice(0, perfProfile.maxResidentGameTabs)),
     [gameAccessOrder, perfProfile.maxResidentGameTabs],
@@ -821,6 +831,7 @@ function VesperWorkspace() {
 
   const activeDockSection: DockSection =
     activeTab?.kind === 'games' ||
+    activeTab?.kind === 'playables' ||
     activeTab?.kind === 'chat' ||
     activeTab?.kind === 'music' ||
     activeTab?.kind === 'youtube' ||
@@ -922,6 +933,7 @@ function VesperWorkspace() {
                   mode={activeTab.kind}
                   games={games}
                   categories={categories}
+                  sources={sources}
                   favoriteSet={favoriteSet}
                   recentOrderMap={recentOrderMap}
                   initialQuery={activeTab.kind === 'games' ? catalogSearchSeed : ''}
@@ -1059,6 +1071,13 @@ function VesperWorkspace() {
             </div>
           )}
 
+          {/* Keep open Playables tab mounted so active multiplayer matches stay connected */}
+          {openPlayablesTabItem && (
+            <div className={activeTab?.id === openPlayablesTabItem.id ? 'block' : 'hidden'}>
+              <PlayablesView userName={displayUserName} />
+            </div>
+          )}
+
           {/* Keep open YouTube tab mounted; pause heavy iframe player in background on low-end */}
           {openYouTubeTabItem && (
             <div className={activeTab?.id === openYouTubeTabItem.id ? 'block' : 'hidden'}>
@@ -1091,6 +1110,15 @@ function VesperWorkspace() {
         <AnimatePresence>
           {!showLoadingScreen && showWelcome && (
             <WelcomeModal
+              currentSettings={backgroundSettings}
+              onSelectPreset={(next) => {
+                setBackgroundSettings(next);
+                try {
+                  localStorage.setItem(BG_SETTINGS_KEY, JSON.stringify(next));
+                } catch {
+                  // Ignore storage quota errors
+                }
+              }}
               onComplete={(name) => {
                 setUserName(name);
                 localStorage.setItem(NAME_KEY, name);

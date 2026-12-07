@@ -118,7 +118,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             setProfile(data.profile);
             localStorage.setItem('vesper:auth_profile', JSON.stringify(data.profile));
           }
-        } else {
+        } else if (resp.status === 401) {
           setToken(null);
           setProfile(null);
           localStorage.removeItem('vesper:auth_token');

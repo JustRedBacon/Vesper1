@@ -1,3 +1,11 @@
+export type GameSource =
+  | 'modded'
+  | '55gms'
+  | 'gn-math'
+  | 'seraph'
+  | 'tglsc'
+  | 'flash';
+
 export type GameCategory =
   | 'All'
   | 'Action & Arcade'
@@ -13,6 +21,9 @@ export interface GameItem {
   name: string;
   author: string;
   category: Exclude<GameCategory, 'All'>;
+  source?: GameSource;
+  isModded?: boolean;
+  modBadge?: string;
   image: string;
   preview?: string;
   playUrl: string;
@@ -24,10 +35,17 @@ export interface GameItem {
   plays: number;
 }
 
+export interface SourceCount {
+  id: GameSource;
+  label: string;
+  count: number;
+}
+
 export interface GamesApiResponse {
   games: GameItem[];
   total: number;
   hostedCount: number;
   categories: { name: GameCategory; count: number }[];
+  sources?: SourceCount[];
   sourceRepo: string;
 }

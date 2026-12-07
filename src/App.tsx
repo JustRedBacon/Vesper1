@@ -236,6 +236,9 @@ function VesperWorkspace() {
     loadCloakSettings(),
   );
   const [updateLogsOpen, setUpdateLogsOpen] = useState(false);
+  const [navCollapsed, setNavCollapsed] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false,
+  );
 
   const perfProfile = useMemo(
     () => resolvePerformanceProfile(performanceMode),
@@ -319,6 +322,7 @@ function VesperWorkspace() {
   // Keep LRU list of recently focused game tabs to cap simultaneous WebGL/WASM RAM usage
   useEffect(() => {
     if (!activeTabId.startsWith('game-')) return;
+    setNavCollapsed(true);
     setGameAccessOrder((prev) => [
       activeTabId,
       ...prev.filter((id) => id !== activeTabId),
@@ -888,7 +892,13 @@ function VesperWorkspace() {
         />
 
         {/* Active Workspace Stage */}
-        <main>
+        <main
+          className={
+            !navCollapsed && activeTab?.kind !== 'game'
+              ? 'lg:pl-[256px] transition-[padding] duration-200'
+              : 'transition-[padding] duration-200'
+          }
+        >
           <AnimatePresence mode="wait">
             {activeTab?.kind === 'home' && (
               <motion.div
@@ -1143,9 +1153,13 @@ function VesperWorkspace() {
           onClose={() => setUpdateLogsOpen(false)}
         />
 
-        {/* Floating Bottom Glass Dock */}
+        {/* Floating Vertical Glass Sidebar & Action Orbs */}
         <BottomDock
           activeSection={activeDockSection}
+          collapsed={navCollapsed}
+          cloakActive={cloakSettings.preset !== 'none'}
+          onToggleCollapse={() => setNavCollapsed((v) => !v)}
+          onToggleCloak={toggleQuickCloak}
           onGoHome={openNewHomeTab}
           onOpenSection={(section) => openSectionTab(section)}
           onPlayRandom={playRandomGame}

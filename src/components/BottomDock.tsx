@@ -2,19 +2,22 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Bot,
+  ChevronLeft,
   Clock,
   Dices,
+  EyeOff,
+  Film,
   Gamepad2,
   Globe,
+  Headphones,
   Home,
-  LayoutGrid,
+  Menu,
   MessageSquare,
-  Music,
   Settings,
+  Shield,
   Shuffle,
   Star,
   Wrench,
-  Youtube,
 } from 'lucide-react';
 
 export type DockSection =
@@ -33,6 +36,10 @@ export type DockSection =
 
 interface BottomDockProps {
   activeSection: DockSection;
+  collapsed?: boolean;
+  cloakActive?: boolean;
+  onToggleCollapse?: () => void;
+  onToggleCloak?: () => void;
   onGoHome: () => void;
   onOpenSection: (section: Exclude<DockSection, 'home'>) => void;
   onPlayRandom: () => void;
@@ -40,22 +47,26 @@ interface BottomDockProps {
 
 export function BottomDock({
   activeSection,
+  collapsed = false,
+  cloakActive = false,
+  onToggleCollapse,
+  onToggleCloak,
   onGoHome,
   onOpenSection,
   onPlayRandom,
 }: BottomDockProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!drawerOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
+        setDrawerOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuOpen(false);
+      if (e.key === 'Escape') setDrawerOpen(false);
     };
     window.addEventListener('mousedown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -63,306 +74,364 @@ export function BottomDock({
       window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [menuOpen]);
+  }, [drawerOpen]);
 
-  const primaryPlay: {
+  const navItems: {
     id: Exclude<DockSection, 'home'>;
     label: string;
-    icon: React.ReactNode;
+    icon: (active: boolean) => React.ReactNode;
   }[] = [
     {
       id: 'games',
-      label: 'Games',
-      icon: <Gamepad2 className="w-4 h-4 shrink-0 text-[var(--vesper-accent)]" aria-hidden="true" />,
+      label: 'Play',
+      icon: (active) => (
+        <Gamepad2
+          className={`w-[19px] h-[19px] shrink-0 transition-colors ${
+            active ? 'text-[var(--vesper-accent)]' : 'text-[#9aa3b2] group-hover:text-white'
+          }`}
+          aria-hidden="true"
+        />
+      ),
     },
     {
       id: 'playables',
       label: 'Playables',
-      icon: <Dices className="w-4 h-4 shrink-0 text-emerald-300" aria-hidden="true" />,
+      icon: (active) => (
+        <Dices
+          className={`w-[19px] h-[19px] shrink-0 transition-colors ${
+            active ? 'text-[var(--vesper-accent)]' : 'text-[#9aa3b2] group-hover:text-white'
+          }`}
+          aria-hidden="true"
+        />
+      ),
     },
     {
       id: 'chat',
       label: 'Chat',
-      icon: <MessageSquare className="w-4 h-4 shrink-0 text-sky-300" aria-hidden="true" />,
-    },
-  ];
-
-  const primaryMedia: {
-    id: Exclude<DockSection, 'home'>;
-    label: string;
-    icon: React.ReactNode;
-  }[] = [
-    {
-      id: 'music',
-      label: 'Music',
-      icon: <Music className="w-4 h-4 shrink-0 text-teal-300" aria-hidden="true" />,
-    },
-    {
-      id: 'youtube',
-      label: 'YouTube',
-      icon: <Youtube className="w-4 h-4 shrink-0 text-rose-300" aria-hidden="true" />,
-    },
-    {
-      id: 'proxy',
-      label: 'Proxy',
-      icon: <Globe className="w-4 h-4 shrink-0 text-[#c9c5e3]" aria-hidden="true" />,
+      icon: (active) => (
+        <MessageSquare
+          className={`w-[19px] h-[19px] shrink-0 transition-colors ${
+            active ? 'text-[var(--vesper-accent)]' : 'text-[#9aa3b2] group-hover:text-white'
+          }`}
+          aria-hidden="true"
+        />
+      ),
     },
     {
       id: 'ai',
       label: 'AI',
-      icon: <Bot className="w-4 h-4 shrink-0 text-violet-300" aria-hidden="true" />,
+      icon: (active) => (
+        <Bot
+          className={`w-[19px] h-[19px] shrink-0 transition-colors ${
+            active ? 'text-[var(--vesper-accent)]' : 'text-[#9aa3b2] group-hover:text-white'
+          }`}
+          aria-hidden="true"
+        />
+      ),
+    },
+    {
+      id: 'music',
+      label: 'Listen',
+      icon: (active) => (
+        <Headphones
+          className={`w-[19px] h-[19px] shrink-0 transition-colors ${
+            active ? 'text-[var(--vesper-accent)]' : 'text-[#9aa3b2] group-hover:text-white'
+          }`}
+          aria-hidden="true"
+        />
+      ),
+    },
+    {
+      id: 'youtube',
+      label: 'Watch',
+      icon: (active) => (
+        <Film
+          className={`w-[19px] h-[19px] shrink-0 transition-colors ${
+            active ? 'text-[var(--vesper-accent)]' : 'text-[#9aa3b2] group-hover:text-white'
+          }`}
+          aria-hidden="true"
+        />
+      ),
+    },
+    {
+      id: 'proxy',
+      label: 'Browse',
+      icon: (active) => (
+        <Globe
+          className={`w-[19px] h-[19px] shrink-0 transition-colors ${
+            active ? 'text-[var(--vesper-accent)]' : 'text-[#9aa3b2] group-hover:text-white'
+          }`}
+          aria-hidden="true"
+        />
+      ),
     },
   ];
 
-  const isDrawerSectionActive =
+  const isMoreSectionActive =
     activeSection === 'favorites' ||
     activeSection === 'recent' ||
     activeSection === 'bugfixes';
 
-  const handlePickSection = (section: Exclude<DockSection, 'home'>) => {
-    setMenuOpen(false);
+  const handleSelect = (section: Exclude<DockSection, 'home'>) => {
+    setDrawerOpen(false);
     onOpenSection(section);
+    // Auto-collapse overlay on smaller screens after picking a tab
+    if (typeof window !== 'undefined' && window.innerWidth < 1024 && !collapsed) {
+      onToggleCollapse?.();
+    }
   };
 
-  const renderDockButton = (item: {
-    id: Exclude<DockSection, 'home'>;
-    label: string;
-    icon: React.ReactNode;
-  }) => {
-    const active = activeSection === item.id;
-    return (
-      <motion.button
-        key={item.id}
-        whileHover={{ y: -1 }}
-        whileTap={{ scale: 0.95 }}
-        type="button"
-        onClick={() => handlePickSection(item.id)}
-        title={item.label}
-        aria-label={item.label}
-        className={`relative flex items-center gap-1.5 px-2.5 md:px-3 py-1.5 rounded-full text-xs md:text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-          active ? 'text-white' : 'text-[#c9c5e3] hover:text-white'
-        }`}
-      >
-        {active && (
-          <motion.span
-            layoutId="vesper-dock-pill"
-            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-            className="absolute inset-0 rounded-full bg-white/[0.14] border border-white/[0.14] pointer-events-none"
-            aria-hidden="true"
-          />
-        )}
-        <span className="relative flex items-center gap-1.5">
-          {item.icon}
-          <span className={active ? 'inline' : 'hidden sm:inline'}>
-            {item.label}
-          </span>
-        </span>
-      </motion.button>
-    );
+  const handleGoHome = () => {
+    setDrawerOpen(false);
+    onGoHome();
+    if (typeof window !== 'undefined' && window.innerWidth < 1024 && !collapsed) {
+      onToggleCollapse?.();
+    }
   };
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 18 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
-      className="pointer-events-none fixed inset-x-0 bottom-4 z-30 flex items-center justify-center px-3 sm:px-4"
+    <div
+      ref={containerRef}
+      className="pointer-events-none fixed left-4 bottom-5 z-30 flex items-end gap-2.5"
     >
-      <div
-        ref={containerRef}
-        className="pointer-events-auto relative flex items-center gap-2 max-w-full"
-      >
-        {/* Organized Floating Popover Menu (Library + System) */}
-        <AnimatePresence>
-          {menuOpen && (
-            <motion.div
-              role="menu"
-              aria-label="More Vesper tools"
-              initial={{ opacity: 0, y: 10, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 8, scale: 0.96 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-              className="absolute bottom-[calc(100%+10px)] right-0 w-64 rounded-2xl border border-white/[0.14] bg-[rgb(var(--vesper-surface-rgb)/0.96)] backdrop-blur-2xl p-3 shadow-2xl space-y-3"
+      <AnimatePresence mode="wait">
+        {collapsed ? (
+          <motion.button
+            key="vesper-nav-collapsed"
+            type="button"
+            initial={{ opacity: 0, scale: 0.9 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.9 }}
+            transition={{ duration: 0.16 }}
+            onClick={onToggleCollapse}
+            aria-label="Open navigation menu"
+            title="Open navigation"
+            className="pointer-events-auto w-12 h-12 rounded-full border border-[rgb(var(--vesper-glow-rgb)/0.32)] bg-[rgb(var(--vesper-surface-rgb)/0.92)] hover:bg-[rgb(var(--vesper-surface-rgb)/0.98)] backdrop-blur-2xl flex items-center justify-center text-[var(--vesper-accent)] shadow-2xl transition-colors cursor-pointer vesper-glass-panel"
+          >
+            <Menu className="w-5 h-5" aria-hidden="true" />
+          </motion.button>
+        ) : (
+          <motion.div
+            key="vesper-nav-expanded"
+            initial={{ opacity: 0, x: -16, scale: 0.97 }}
+            animate={{ opacity: 1, x: 0, scale: 1 }}
+            exit={{ opacity: 0, x: -14, scale: 0.97 }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className="pointer-events-auto flex items-end gap-2.5"
+          >
+            {/* Main Floating Vertical Glass Card */}
+            <nav
+              aria-label="Workspace navigation"
+              className="w-[188px] rounded-[22px] border border-[rgb(var(--vesper-glow-rgb)/0.28)] bg-[rgb(var(--vesper-surface-rgb)/0.9)] backdrop-blur-2xl p-2.5 shadow-[0_18px_50px_rgba(0,0,0,0.55)] vesper-glass-panel"
             >
-              <div>
-                <p className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#8e8aa8]">
-                  Library
-                </p>
-                <div className="space-y-0.5">
+              {/* Top Home row + subtle collapse button */}
+              <div className="flex items-center justify-between gap-1 pb-2 mb-2 border-b border-[rgb(var(--vesper-glow-rgb)/0.2)]">
+                <button
+                  type="button"
+                  onClick={handleGoHome}
+                  className={`flex-1 flex items-center gap-3 px-3 py-2 rounded-[14px] text-[13.5px] font-semibold transition-colors cursor-pointer ${
+                    activeSection === 'home'
+                      ? 'bg-[rgb(var(--vesper-glow-rgb)/0.16)] text-white'
+                      : 'text-white/90 hover:bg-white/[0.06] hover:text-white'
+                  }`}
+                >
+                  <Home
+                    className="w-[19px] h-[19px] shrink-0 text-[var(--vesper-accent)]"
+                    aria-hidden="true"
+                  />
+                  <span>Home</span>
+                </button>
+                {onToggleCollapse && (
                   <button
-                    role="menuitem"
-                    type="button"
-                    onClick={() => handlePickSection('favorites')}
-                    className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                      activeSection === 'favorites'
-                        ? 'bg-white/[0.14] text-white'
-                        : 'text-[#d4d0ea] hover:bg-white/[0.07] hover:text-white'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Star className="w-4 h-4 text-amber-300" aria-hidden="true" />
-                      <span>Favorites</span>
-                    </span>
-                  </button>
-                  <button
-                    role="menuitem"
-                    type="button"
-                    onClick={() => handlePickSection('recent')}
-                    className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                      activeSection === 'recent'
-                        ? 'bg-white/[0.14] text-white'
-                        : 'text-[#d4d0ea] hover:bg-white/[0.07] hover:text-white'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Clock className="w-4 h-4 text-sky-300" aria-hidden="true" />
-                      <span>Recently Played</span>
-                    </span>
-                  </button>
-                  <button
-                    role="menuitem"
                     type="button"
                     onClick={() => {
-                      setMenuOpen(false);
-                      onPlayRandom();
+                      setDrawerOpen(false);
+                      onToggleCollapse();
                     }}
-                    className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-[#d4d0ea] hover:bg-white/[0.07] hover:text-white transition-colors cursor-pointer"
+                    title="Collapse sidebar"
+                    aria-label="Collapse sidebar"
+                    className="w-7 h-7 rounded-lg flex items-center justify-center text-[#8f98a8] hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0"
                   >
-                    <span className="flex items-center gap-2.5">
-                      <Shuffle className="w-4 h-4 text-[var(--vesper-accent)]" aria-hidden="true" />
-                      <span>Random Game</span>
-                    </span>
+                    <ChevronLeft className="w-4 h-4" aria-hidden="true" />
                   </button>
-                </div>
+                )}
               </div>
 
-              <div className="border-t border-white/[0.08] pt-2.5">
-                <p className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#8e8aa8]">
-                  Workspace
-                </p>
-                <div className="space-y-0.5">
-                  <button
-                    role="menuitem"
-                    type="button"
-                    onClick={() => handlePickSection('settings')}
-                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                      activeSection === 'settings'
-                        ? 'bg-white/[0.14] text-white'
-                        : 'text-[#d4d0ea] hover:bg-white/[0.07] hover:text-white'
-                    }`}
-                  >
-                    <Settings className="w-4 h-4 text-[#c9c5e3]" aria-hidden="true" />
-                    <span>Settings &amp; Themes</span>
-                  </button>
-                  <button
-                    role="menuitem"
-                    type="button"
-                    onClick={() => handlePickSection('bugfixes')}
-                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                      activeSection === 'bugfixes'
-                        ? 'bg-white/[0.14] text-white'
-                        : 'text-[#d4d0ea] hover:bg-white/[0.07] hover:text-white'
-                    }`}
-                  >
-                    <Wrench className="w-4 h-4 text-amber-300" aria-hidden="true" />
-                    <span>Bug Fixes</span>
-                  </button>
-                </div>
+              {/* Vertical destination stack */}
+              <div className="flex flex-col gap-0.5">
+                {navItems.map((item) => {
+                  const active = activeSection === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleSelect(item.id)}
+                      className={`group relative flex items-center gap-3 px-3 py-2.5 rounded-[14px] text-[13.5px] transition-colors text-left cursor-pointer ${
+                        active
+                          ? 'text-[var(--vesper-accent)] font-semibold'
+                          : 'text-[#aeb6c4] hover:text-white hover:bg-white/[0.05] font-medium'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="vesper-sidebar-active"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute inset-0 rounded-[14px] bg-[rgb(var(--vesper-glow-rgb)/0.18)] border border-[rgb(var(--vesper-glow-rgb)/0.22)] pointer-events-none"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="relative z-10 flex items-center gap-3">
+                        {item.icon(active)}
+                        <span>{item.label}</span>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+            </nav>
 
-        {/* Home Orb */}
-        <motion.button
-          whileHover={{ scale: 1.06, y: -1 }}
-          whileTap={{ scale: 0.94 }}
-          transition={{ type: 'spring', stiffness: 420, damping: 24 }}
-          type="button"
-          onClick={() => {
-            setMenuOpen(false);
-            onGoHome();
-          }}
-          aria-label="Home screen"
-          title="Home"
-          className={`w-11 h-11 rounded-full border backdrop-blur-2xl flex items-center justify-center transition-colors cursor-pointer shrink-0 vesper-glass-panel shadow-xl ${
-            activeSection === 'home'
-              ? 'bg-white/[0.16] border-white/[0.28] text-white'
-              : 'bg-[rgb(var(--vesper-surface-rgb)/0.9)] border-white/[0.13] text-[#c7c3df] hover:bg-white/[0.12] hover:text-white'
-          }`}
-        >
-          <Home className="w-4 h-4" aria-hidden="true" />
-        </motion.button>
+            {/* Two Stacked Floating Circular Orbs beside bottom-right corner */}
+            <div className="relative flex flex-col gap-2.5 pb-0.5">
+              {/* Flyout submenu from the top Shield/Tools orb */}
+              <AnimatePresence>
+                {drawerOpen && (
+                  <motion.div
+                    role="menu"
+                    aria-label="Library and privacy shortcuts"
+                    initial={{ opacity: 0, x: -8, scale: 0.96 }}
+                    animate={{ opacity: 1, x: 0, scale: 1 }}
+                    exit={{ opacity: 0, x: -6, scale: 0.96 }}
+                    transition={{ duration: 0.15, ease: [0.16, 1, 0.3, 1] }}
+                    className="absolute left-[calc(100%+10px)] bottom-0 w-52 rounded-2xl border border-[rgb(var(--vesper-glow-rgb)/0.28)] bg-[rgb(var(--vesper-surface-rgb)/0.96)] backdrop-blur-2xl p-2 shadow-2xl space-y-2"
+                  >
+                    <div>
+                      <p className="px-2.5 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#8e96a6]">
+                        Library
+                      </p>
+                      <button
+                        role="menuitem"
+                        type="button"
+                        onClick={() => handleSelect('favorites')}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                          activeSection === 'favorites'
+                            ? 'bg-[rgb(var(--vesper-glow-rgb)/0.18)] text-[var(--vesper-accent)]'
+                            : 'text-[#d4d8e2] hover:bg-white/[0.07] hover:text-white'
+                        }`}
+                      >
+                        <Star className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
+                        <span>Favorites</span>
+                      </button>
+                      <button
+                        role="menuitem"
+                        type="button"
+                        onClick={() => handleSelect('recent')}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                          activeSection === 'recent'
+                            ? 'bg-[rgb(var(--vesper-glow-rgb)/0.18)] text-[var(--vesper-accent)]'
+                            : 'text-[#d4d8e2] hover:bg-white/[0.07] hover:text-white'
+                        }`}
+                      >
+                        <Clock className="w-3.5 h-3.5 text-sky-300" aria-hidden="true" />
+                        <span>History</span>
+                      </button>
+                      <button
+                        role="menuitem"
+                        type="button"
+                        onClick={() => {
+                          setDrawerOpen(false);
+                          onPlayRandom();
+                        }}
+                        className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-[#d4d8e2] hover:bg-white/[0.07] hover:text-white transition-colors cursor-pointer"
+                      >
+                        <Shuffle className="w-3.5 h-3.5 text-[var(--vesper-accent)]" aria-hidden="true" />
+                        <span>Random Game</span>
+                      </button>
+                    </div>
 
-        {/* Grouped, Non-Overflowing Main Glass Dock */}
-        <nav
-          aria-label="Workspace dock"
-          className="flex items-center gap-0.5 px-2 h-11 rounded-full bg-[rgb(var(--vesper-surface-rgb)/0.9)] border border-white/[0.13] backdrop-blur-2xl vesper-glass-panel shadow-xl"
-        >
-          {/* Group 1: Play & Social */}
-          <div className="flex items-center gap-0.5">
-            {primaryPlay.map(renderDockButton)}
-          </div>
+                    <div className="border-t border-white/[0.08] pt-1.5">
+                      <p className="px-2.5 pt-0.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#8e96a6]">
+                        Safety &amp; Fixes
+                      </p>
+                      {onToggleCloak && (
+                        <button
+                          role="menuitem"
+                          type="button"
+                          onClick={() => {
+                            onToggleCloak();
+                            setDrawerOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                            cloakActive
+                              ? 'bg-[rgb(var(--vesper-glow-rgb)/0.18)] text-[var(--vesper-accent)]'
+                              : 'text-[#d4d8e2] hover:bg-white/[0.07] hover:text-white'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Tab Cloak</span>
+                          </span>
+                          <span className="text-[10px] uppercase tracking-wider opacity-80">
+                            {cloakActive ? 'On' : 'Off'}
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        role="menuitem"
+                        type="button"
+                        onClick={() => handleSelect('bugfixes')}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                          activeSection === 'bugfixes'
+                            ? 'bg-[rgb(var(--vesper-glow-rgb)/0.18)] text-[var(--vesper-accent)]'
+                            : 'text-[#d4d8e2] hover:bg-white/[0.07] hover:text-white'
+                        }`}
+                      >
+                        <Wrench className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
+                        <span>Bug Fixes</span>
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
 
-          <div className="w-px h-4 bg-white/[0.12] mx-1 shrink-0" aria-hidden="true" />
+              {/* Top Orb: Shield / Cloak + Library Menu */}
+              <motion.button
+                whileHover={{ scale: 1.06 }}
+                whileTap={{ scale: 0.94 }}
+                type="button"
+                onClick={() => setDrawerOpen((o) => !o)}
+                aria-expanded={drawerOpen}
+                aria-haspopup="menu"
+                title="Library, Tab Cloak & Bug Fixes"
+                aria-label="Library, Tab Cloak and Bug Fixes"
+                className={`w-11 h-11 rounded-full border backdrop-blur-2xl flex items-center justify-center transition-colors shadow-xl cursor-pointer vesper-glass-panel ${
+                  drawerOpen || cloakActive || isMoreSectionActive
+                    ? 'border-[rgb(var(--vesper-glow-rgb)/0.55)] bg-[rgb(var(--vesper-glow-rgb)/0.2)] text-[var(--vesper-accent)]'
+                    : 'border-[rgb(var(--vesper-glow-rgb)/0.28)] bg-[rgb(var(--vesper-surface-rgb)/0.9)] text-[#aeb6c4] hover:text-white hover:border-[rgb(var(--vesper-glow-rgb)/0.45)]'
+                }`}
+              >
+                <Shield className="w-[18px] h-[18px]" aria-hidden="true" />
+              </motion.button>
 
-          {/* Group 2: Media & Tools */}
-          <div className="flex items-center gap-0.5">
-            {primaryMedia.map(renderDockButton)}
-          </div>
-
-          <div className="w-px h-4 bg-white/[0.12] mx-1 shrink-0" aria-hidden="true" />
-
-          {/* Group 3: Quick Actions (Random, Settings, More Menu) */}
-          <div className="flex items-center gap-0.5">
-            <motion.button
-              whileTap={{ scale: 0.94 }}
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                onPlayRandom();
-              }}
-              title="Play a random game"
-              aria-label="Play a random game"
-              className="hidden md:flex w-8 h-8 rounded-full items-center justify-center text-[#c9c5e3] hover:text-white hover:bg-white/[0.1] transition-colors cursor-pointer shrink-0"
-            >
-              <Shuffle className="w-3.5 h-3.5" aria-hidden="true" />
-            </motion.button>
-
-            <motion.button
-              whileTap={{ scale: 0.94 }}
-              type="button"
-              onClick={() => handlePickSection('settings')}
-              title="Settings"
-              aria-label="Settings"
-              className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-                activeSection === 'settings'
-                  ? 'bg-white/[0.16] text-white'
-                  : 'text-[#c9c5e3] hover:text-white hover:bg-white/[0.1]'
-              }`}
-            >
-              <Settings className="w-3.5 h-3.5" aria-hidden="true" />
-            </motion.button>
-
-            <motion.button
-              whileTap={{ scale: 0.94 }}
-              type="button"
-              onClick={() => setMenuOpen((o) => !o)}
-              aria-expanded={menuOpen}
-              aria-haspopup="menu"
-              title="Library & more"
-              aria-label="Library and more"
-              className={`relative w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-                menuOpen || isDrawerSectionActive
-                  ? 'bg-[rgb(var(--vesper-glow-rgb)/0.24)] text-white border border-[rgb(var(--vesper-glow-rgb)/0.45)]'
-                  : 'text-[#c9c5e3] hover:text-white hover:bg-white/[0.1]'
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
-            </motion.button>
-          </div>
-        </nav>
-      </div>
-    </motion.div>
+              {/* Bottom Orb: Settings */}
+              <motion.button
+                whileHover={{ scale: 1.06 }}
+                whileTap={{ scale: 0.94 }}
+                type="button"
+                onClick={() => handleSelect('settings')}
+                title="Settings"
+                aria-label="Settings"
+                className={`w-11 h-11 rounded-full border backdrop-blur-2xl flex items-center justify-center transition-colors shadow-xl cursor-pointer vesper-glass-panel ${
+                  activeSection === 'settings'
+                    ? 'border-[rgb(var(--vesper-glow-rgb)/0.55)] bg-[rgb(var(--vesper-glow-rgb)/0.2)] text-[var(--vesper-accent)]'
+                    : 'border-[rgb(var(--vesper-glow-rgb)/0.28)] bg-[rgb(var(--vesper-surface-rgb)/0.9)] text-[#aeb6c4] hover:text-white hover:border-[rgb(var(--vesper-glow-rgb)/0.45)]'
+                }`}
+              >
+                <Settings className="w-[18px] h-[18px]" aria-hidden="true" />
+              </motion.button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
   );
 }

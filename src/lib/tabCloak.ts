@@ -39,7 +39,7 @@ export interface CloakPresetMeta {
 export const CLOAK_PRESETS: Record<Exclude<CloakPresetId, 'custom'>, CloakPresetMeta> = {
   none: {
     id: 'none',
-    label: 'Vesper V2 (Default)',
+    label: 'Vesper V3 (Default)',
     title: 'Vesper',
     iconDataUrl: svgToDataUrl(
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#171525"/><path d="M9 10l7 13 7-13" fill="none" stroke="#a78bfa" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',

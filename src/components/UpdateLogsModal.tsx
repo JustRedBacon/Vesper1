@@ -15,7 +15,7 @@ export function UpdateLogsModal({ open, onClose }: UpdateLogsModalProps) {
         <motion.div
           role="dialog"
           aria-modal="true"
-          aria-label="Vesper V2 Update Logs"
+          aria-label="Vesper V3 Update Logs"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}

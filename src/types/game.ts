@@ -3,8 +3,7 @@ export type GameSource =
   | '55gms'
   | 'gn-math'
   | 'seraph'
-  | 'tglsc'
-  | 'flash';
+  | 'tglsc';
 
 export type GameCategory =
   | 'All'

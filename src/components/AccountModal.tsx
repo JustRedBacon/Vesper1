@@ -127,7 +127,7 @@ export function AccountModal({ open, onClose, onProfileReady }: AccountModalProp
         <motion.div
           role="dialog"
           aria-modal="true"
-          aria-label="Vesper V2 Account"
+          aria-label="Vesper V3 Account"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}

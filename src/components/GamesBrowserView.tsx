@@ -45,7 +45,6 @@ const SOURCE_LABELS: Record<GameSource, string> = {
   'gn-math': 'gn-math',
   seraph: 'Seraph',
   tglsc: 'TGLSC',
-  flash: 'Flash',
 };
 
 const SOURCE_ORDER: GameSource[] = [
@@ -54,7 +53,6 @@ const SOURCE_ORDER: GameSource[] = [
   'gn-math',
   'seraph',
   'tglsc',
-  'flash',
 ];
 
 function resolveGameSource(game: GameItem): GameSource {
@@ -84,8 +82,28 @@ export function GamesBrowserView({
   const [activeCategory, setActiveCategory] = useState<GameCategory>('All');
   const [sortMode, setSortMode] = useState<SortOption>('featured');
   const [visibleCount, setVisibleCount] = useState(batchSize);
-  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  // 0 = primary repo cover, 1 = fallback real web-searched icon (/api/game-icon), 2 = give up
+  const [imageStage, setImageStage] = useState<Record<string, number>>({});
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const resolveCardImage = (game: GameItem): string | null => {
+    const stage = imageStage[game.slug] || 0;
+    const isAlreadySearchIcon = game.image.startsWith('/api/game-icon');
+    if (stage === 0 && game.image) return game.image;
+    if (stage <= 1 && !isAlreadySearchIcon) {
+      return `/api/game-icon?q=${encodeURIComponent(game.name)}`;
+    }
+    return null;
+  };
+
+  const advanceImageStage = (game: GameItem) => {
+    const isAlreadySearchIcon = game.image.startsWith('/api/game-icon');
+    setImageStage((prev) => {
+      const cur = prev[game.slug] || 0;
+      const next = isAlreadySearchIcon ? 2 : Math.min(2, cur + 1);
+      return { ...prev, [game.slug]: next };
+    });
+  };
 
   useEffect(() => {
     setSearchQuery(initialQuery);
@@ -278,29 +296,30 @@ export function GamesBrowserView({
                 : 'border-white/[0.09] group-hover:border-[rgb(var(--vesper-glow-rgb)/0.45)]'
             } group-focus-visible/btn:ring-2 group-focus-visible/btn:ring-[var(--vesper-accent)]`}
           >
-            {game.image && !failedImages[game.slug] ? (
-              <img
-                src={game.image}
-                alt={game.name}
-                loading="lazy"
-                decoding="async"
-                referrerPolicy="no-referrer"
-                onError={() =>
-                  setFailedImages((prev) => ({ ...prev, [game.slug]: true }))
-                }
-                className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
-              />
-            ) : (
-              <div className="w-full h-full flex flex-col items-center justify-center p-3 text-center bg-gradient-to-br from-[rgb(var(--vesper-glow-rgb)/0.14)] via-[rgb(var(--vesper-surface-rgb)/0.7)] to-black/40">
-                <Gamepad2
-                  className="w-6 h-6 text-[var(--vesper-accent)] mb-1.5 opacity-90"
-                  aria-hidden="true"
+            {(() => {
+              const imgSrc = resolveCardImage(game);
+              return imgSrc ? (
+                <img
+                  src={imgSrc}
+                  alt={game.name}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={() => advanceImageStage(game)}
+                  className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
                 />
-                <span className="text-[11px] font-medium text-[#d4d0ea] line-clamp-2">
-                  {game.name}
-                </span>
-              </div>
-            )}
+              ) : (
+                <div className="w-full h-full flex flex-col items-center justify-center p-3 text-center bg-gradient-to-br from-[rgb(var(--vesper-glow-rgb)/0.14)] via-[rgb(var(--vesper-surface-rgb)/0.7)] to-black/40">
+                  <Gamepad2
+                    className="w-6 h-6 text-[var(--vesper-accent)] mb-1.5 opacity-90"
+                    aria-hidden="true"
+                  />
+                  <span className="text-[11px] font-medium text-[#d4d0ea] line-clamp-2">
+                    {game.name}
+                  </span>
+                </div>
+              );
+            })()}
 
             <div
               aria-hidden="true"
@@ -543,18 +562,22 @@ export function GamesBrowserView({
         <div className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-white/[0.1] bg-[rgb(var(--vesper-surface-rgb)/0.75)] px-3.5 py-2.5">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-12 h-8 rounded-lg overflow-hidden bg-white/[0.06] border border-white/[0.12] shrink-0">
-              {resumeGame.image && !failedImages[resumeGame.slug] ? (
-                <img
-                  src={resumeGame.image}
-                  alt={resumeGame.name}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <div className="w-full h-full flex items-center justify-center">
-                  <Gamepad2 className="w-4 h-4 text-[var(--vesper-accent)]" aria-hidden="true" />
-                </div>
-              )}
+              {(() => {
+                const resumeSrc = resolveCardImage(resumeGame);
+                return resumeSrc ? (
+                  <img
+                    src={resumeSrc}
+                    alt={resumeGame.name}
+                    referrerPolicy="no-referrer"
+                    onError={() => advanceImageStage(resumeGame)}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center">
+                    <Gamepad2 className="w-4 h-4 text-[var(--vesper-accent)]" aria-hidden="true" />
+                  </div>
+                );
+              })()}
             </div>
             <div className="min-w-0">
               <p className="text-[11px] text-[var(--vesper-accent)] font-medium">

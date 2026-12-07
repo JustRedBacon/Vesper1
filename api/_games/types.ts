@@ -3,8 +3,7 @@ export type GameSource =
   | "55gms"
   | "gn-math"
   | "seraph"
-  | "tglsc"
-  | "flash";
+  | "tglsc";
 
 export interface Raw55GmsEntry {
   name: string;
@@ -74,5 +73,4 @@ export const ORDERED_GAME_SOURCES: Array<{ id: GameSource; label: string }> = [
   { id: "gn-math", label: "gn-math" },
   { id: "seraph", label: "Seraph" },
   { id: "tglsc", label: "TGLSC" },
-  { id: "flash", label: "Flash" },
 ];

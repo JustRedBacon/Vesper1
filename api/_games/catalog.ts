@@ -5,14 +5,8 @@ import { ORDERED_GAME_CATEGORIES, ORDERED_GAME_SOURCES } from "./types.ts";
 import { FEATURED_SLUGS } from "./lists/featured.ts";
 import { CUSTOM_GAMES } from "./lists/custom.ts";
 import {
-  CHILIBOWL_RAW_BASE,
-  ELLIEEET_FLASH_GAMES,
-  OFFLINE_FLASH_GAMES,
-} from "./lists/flash.ts";
-import {
   canonicalGameKey,
   classifyGame,
-  inferCoverPlatformBadge,
   resolve55GmsPlayUrl,
   slugify,
 } from "./categorizer.ts";
@@ -210,6 +204,7 @@ async function fetchGnMathEntries(): Promise<RawGnMathEntry[]> {
     const url = String(item.url || "").trim();
     if (!name || !url) return false;
     if (/^\[\!\]|suggest games|discord\.gg/i.test(name)) return false;
+    if (/^-[a-z0-9]{1,2}$/i.test(name)) return false;
     if (/^https?:\/\//i.test(url) && !url.includes("{HTML_URL}")) return false;
     return url.includes("{HTML_URL}/");
   });
@@ -287,33 +282,6 @@ async function fetchTglscEntries(): Promise<RawTglscEntry[]> {
   );
 }
 
-async function fetchChilibowlEntries(): Promise<
-  Array<{ name: string; href: string }>
-> {
-  const html = await fetchTextWithMirrors(
-    [`${CHILIBOWL_RAW_BASE}/index.html`],
-    7_000,
-  );
-  if (!html) return [];
-  const out: Array<{ name: string; href: string }> = [];
-  for (const m of html.matchAll(/<a\s+href="([^"]+)"[^>]*>([^<]+)<\/a>/gi)) {
-    const href = (m[1] || "").trim().replace(/^\/+/, "");
-    const name = (m[2] || "").replace(/\s+/g, " ").trim();
-    if (
-      !href ||
-      !name ||
-      href.includes("..") ||
-      /^https?:/i.test(href) ||
-      /^mailto:/i.test(href) ||
-      /credits\.html|mediamisc|github/i.test(href)
-    ) {
-      continue;
-    }
-    out.push({ name, href });
-  }
-  return out;
-}
-
 export async function getCatalog(): Promise<NormalizedGame[]> {
   const now = Date.now();
   if (normalizedCache && now - normalizedCache.fetchedAt < CATALOG_TTL_MS) {
@@ -323,25 +291,17 @@ export async function getCatalog(): Promise<NormalizedGame[]> {
     }));
   }
 
-  const [
-    rawListRes,
-    gnMathRes,
-    seraphRes,
-    tglscRes,
-    chilibowlRes,
-  ] = await Promise.allSettled([
+  const [rawListRes, gnMathRes, seraphRes, tglscRes] = await Promise.allSettled([
     getRawCatalog(),
     fetchGnMathEntries(),
     fetchSeraphEntries(),
     fetchTglscEntries(),
-    fetchChilibowlEntries(),
   ]);
 
   const rawList = rawListRes.status === "fulfilled" ? rawListRes.value : [];
   const gnMathList = gnMathRes.status === "fulfilled" ? gnMathRes.value : [];
   const seraphList = seraphRes.status === "fulfilled" ? seraphRes.value : [];
   const tglscList = tglscRes.status === "fulfilled" ? tglscRes.value : [];
-  const chilibowlList = chilibowlRes.status === "fulfilled" ? chilibowlRes.value : [];
 
   const seenSlugs = new Set<string>();
   const seenKeys = new Set<string>();
@@ -358,7 +318,7 @@ export async function getCatalog(): Promise<NormalizedGame[]> {
 
     const resolvedImage = entry.image.trim()
       ? entry.image.trim()
-      : `/api/game-cover/${encodeURIComponent(baseSlug)}.svg?t=${encodeURIComponent(cleanName)}&c=${encodeURIComponent(entry.category)}&b=${encodeURIComponent(inferCoverPlatformBadge(cleanName, entry.playUrl))}`;
+      : `/api/game-icon?q=${encodeURIComponent(cleanName)}`;
 
     seenKeys.add(canon);
     seenSlugs.add(baseSlug);
@@ -492,62 +452,6 @@ export async function getCatalog(): Promise<NormalizedGame[]> {
       image: coverUrl,
       playUrl: `/_tglsc/${playPath}`,
       folder: baseSlug,
-      featured: FEATURED_SLUGS.has(baseSlug),
-      isExternal: false,
-    });
-  }
-
-  // 5. CBGamesdev/chilibowlflash (HTML, Ruffle Flash, GBA/N64/SNES/DS - deduplicated)
-  for (const item of chilibowlList) {
-    const cleanHref = item.href.replace(/^\/+/, "");
-    const isSwf = /\.swf$/i.test(cleanHref);
-    const baseSlug = slugify(item.name);
-    const playUrl = isSwf
-      ? `/api/flash-player?src=${encodeURIComponent(`/_chilibowl/${cleanHref}`)}&title=${encodeURIComponent(item.name)}`
-      : `/_chilibowl/${cleanHref}`;
-    registerGame({
-      slug: baseSlug,
-      name: item.name,
-      author: "ChiliBowl Flash",
-      category: classifyGame(item.name, cleanHref),
-      source: "flash",
-      image: "",
-      playUrl,
-      folder: cleanHref.split("/")[0] || baseSlug,
-      featured: FEATURED_SLUGS.has(baseSlug),
-      isExternal: false,
-    });
-  }
-
-  // 6. Steve-Tech/Offline-Flash-Games (Ruffle SWF archive - deduplicated)
-  for (const swf of OFFLINE_FLASH_GAMES) {
-    const baseSlug = slugify(swf.name);
-    registerGame({
-      slug: baseSlug,
-      name: swf.name,
-      author: "Flash Archive",
-      category: classifyGame(swf.name, swf.file),
-      source: "flash",
-      image: "",
-      playUrl: `/api/flash-player?src=${encodeURIComponent(`/_flash/${swf.file}`)}&title=${encodeURIComponent(swf.name)}`,
-      folder: "flash",
-      featured: FEATURED_SLUGS.has(baseSlug),
-      isExternal: false,
-    });
-  }
-
-  // 7. ellieeet123/ellieeet123.github.io (Ruffle SWF classics - deduplicated)
-  for (const swf of ELLIEEET_FLASH_GAMES) {
-    const baseSlug = slugify(swf.name);
-    registerGame({
-      slug: baseSlug,
-      name: swf.name,
-      author: "Ellieeet Archive",
-      category: classifyGame(swf.name, swf.file),
-      source: "flash",
-      image: "",
-      playUrl: `/api/flash-player?src=${encodeURIComponent(`/_ellieeet/ruffle-demo/swfs/${swf.file}`)}&title=${encodeURIComponent(swf.name)}`,
-      folder: "ellieeet",
       featured: FEATURED_SLUGS.has(baseSlug),
       isExternal: false,
     });

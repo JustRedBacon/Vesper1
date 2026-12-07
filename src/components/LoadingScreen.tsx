@@ -116,7 +116,7 @@ export function LoadingScreen({
                   className="font-display text-sm sm:text-base font-bold tracking-[0.06em] uppercase"
                   style={{ color: pal.swatch }}
                 >
-                  v2
+                  v3
                 </span>
               </div>
             </motion.div>

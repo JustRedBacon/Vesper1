@@ -6,12 +6,12 @@
     <title>Vesper</title>
     <meta
       name="description"
-      content="Vesper V2 — Clean browser arcade workspace with 700+ instant-play games, community chat, music, YouTube, AI, and Epoxy web proxy."
+      content="Vesper V3 — Clean browser arcade workspace with 1,600+ instant-play games, live Playables, community chat, music, YouTube, AI, and Epoxy web proxy."
     />
     <meta property="og:title" content="Vesper" />
     <meta
       property="og:description"
-      content="Vesper V2 — Clean browser arcade workspace with 700+ instant-play games, community chat, music, YouTube, AI, and Epoxy web proxy."
+      content="Vesper V3 — Clean browser arcade workspace with 1,600+ instant-play games, live Playables, community chat, music, YouTube, AI, and Epoxy web proxy."
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -19,10 +19,14 @@
       (function () {
         try {
           var palettes = {
+            fern: { top: '#0d1c15', mid: '#08110c', deep: '#040806', surf: '13 24 18', dot: '187 247 208', glow: '134 239 172', accent: '#86efac' },
+            sumi: { top: '#121218', mid: '#0a0a0e', deep: '#050507', surf: '16 16 22', dot: '212 204 248', glow: '167 139 250', accent: '#a78bfa' },
             vesper: { top: '#221f35', mid: '#171525', deep: '#100f1a', surf: '24 22 38', dot: '214 206 245', glow: '167 139 250', accent: '#a78bfa' },
             indigo: { top: '#192544', mid: '#121931', deep: '#0c101f', surf: '18 25 48', dot: '190 214 255', glow: '96 165 250', accent: '#60a5fa' },
+            slate: { top: '#10242c', mid: '#0b181f', deep: '#060d12', surf: '14 28 35', dot: '165 243 252', glow: '34 211 238', accent: '#22d3ee' },
             rose: { top: '#351d2e', mid: '#22131f', deep: '#130b12', surf: '34 19 31', dot: '246 198 224', glow: '244 114 182', accent: '#f472b6' },
             emerald: { top: '#142d2a', mid: '#0f201e', deep: '#091413', surf: '15 32 30', dot: '178 238 216', glow: '52 211 153', accent: '#34d399' },
+            crimson: { top: '#2a1218', mid: '#190b0f', deep: '#0d0608', surf: '28 13 18', dot: '254 205 211', glow: '251 113 133', accent: '#fb7185' },
             amber: { top: '#302218', mid: '#1f1611', deep: '#130e0b', surf: '31 22 17', dot: '246 216 180', glow: '251 191 36', accent: '#fbbf24' },
             mario: { top: '#3a1820', mid: '#231018', deep: '#130910', surf: '35 16 24', dot: '255 214 198', glow: '239 68 68', accent: '#ef4444' },
             sonic: { top: '#162b54', mid: '#0f1d3b', deep: '#081024', surf: '15 29 59', dot: '186 226 255', glow: '56 189 248', accent: '#38bdf8' },
@@ -32,7 +36,7 @@
           };
           var raw = localStorage.getItem('vesper.background.v1');
           var parsed = raw ? JSON.parse(raw) : null;
-          var pid = parsed && parsed.palette && palettes[parsed.palette] ? parsed.palette : 'vesper';
+          var pid = parsed && parsed.palette && palettes[parsed.palette] ? parsed.palette : 'fern';
           var p = palettes[pid];
           var root = document.documentElement;
           root.dataset.palette = pid;

@@ -6,6 +6,11 @@
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
     { "source": "/_assets_cdn/(.*)", "destination": "/api/index" },
+    { "source": "/_gn_covers/(.*)", "destination": "/api/index" },
+    { "source": "/_gn_assets/(.*)", "destination": "/api/index" },
+    { "source": "/_gn_html/(.*)", "destination": "/api/index" },
+    { "source": "/_seraph/(.*)", "destination": "/api/index" },
+    { "source": "/_tglsc/(.*)", "destination": "/api/index" },
     { "source": "/_chilibowl/(.*)", "destination": "/api/index" },
     { "source": "/_flash/(.*)", "destination": "/api/index" },
     { "source": "/_ellieeet/(.*)", "destination": "/api/index" },
@@ -21,7 +26,7 @@
     { "source": "/assets/sj/(.*)", "destination": "/api/index" },
     { "source": "/__/auth/(.*)", "destination": "https://trim-bebop-9ds98.firebaseapp.com/__/auth/$1" },
     { "source": "/__/firebase/(.*)", "destination": "https://trim-bebop-9ds98.firebaseapp.com/__/firebase/$1" },
-    { "source": "/((?!api/|_assets_cdn/|_chilibowl/|_flash/|_ellieeet/|misc/|img/|assets/|src/|__/.*).*)", "destination": "/index.html" }
+    { "source": "/((?!api/|_assets_cdn/|_gn_covers/|_gn_assets/|_gn_html/|_seraph/|_tglsc/|_chilibowl/|_flash/|_ellieeet/|misc/|img/|assets/|src/|__/.*).*)", "destination": "/index.html" }
   ],
   "headers": [
     {

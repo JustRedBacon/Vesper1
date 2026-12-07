@@ -175,7 +175,7 @@ export function HomeStage({
               className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.11] text-xs font-medium text-[#e4e1f5] hover:text-white transition-colors cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5 text-[var(--vesper-accent)]" aria-hidden="true" />
-              <span>Vesper V2</span>
+              <span>Vesper V3</span>
               <span aria-hidden="true" className="text-white/30">·</span>
               <span className="text-[var(--vesper-accent)]">What&rsquo;s New</span>
             </button>

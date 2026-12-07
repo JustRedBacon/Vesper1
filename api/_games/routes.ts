@@ -103,6 +103,57 @@ export function registerGameRoutes(
     return res.status(200).send(svg);
   });
 
+  // Real web-searched game icon/cover lookup (non-AI) for games without a repo thumbnail
+  app.get("/api/game-icon", async (req: Request, res: Response) => {
+    const rawQuery = typeof req.query.q === "string" ? req.query.q : "";
+    const cleanQuery = rawQuery
+      .replace(/[^\p{L}\p{N}\s:&'!-]/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80);
+
+    if (!cleanQuery) {
+      return res.status(400).json({ error: "Missing game title query" });
+    }
+
+    const searchPhrase = `${cleanQuery} game icon cover`;
+    const candidates = [
+      `https://tse1.mm.bing.net/th?q=${encodeURIComponent(searchPhrase)}&w=480&h=300&c=7&rs=1&p=0&dpr=1&pid=1.7&mkt=en-US&adlt=strict`,
+      `https://tse2.mm.bing.net/th?q=${encodeURIComponent(`${cleanQuery} video game`)}&w=480&h=300&c=7&rs=1&p=0&dpr=1&pid=1.7&mkt=en-US&adlt=strict`,
+    ];
+
+    for (const url of candidates) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7_000);
+      try {
+        const upstream = await fetch(url, {
+          signal: controller.signal,
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+          },
+        });
+        clearTimeout(timer);
+        if (!upstream.ok) continue;
+        const ct = upstream.headers.get("content-type") || "";
+        if (!ct.startsWith("image/")) continue;
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        if (buf.length < 400) continue;
+        res.setHeader("Content-Type", ct);
+        res.setHeader(
+          "Cache-Control",
+          "public, max-age=604800, s-maxage=604800, stale-while-revalidate=86400",
+        );
+        return res.status(200).send(buf);
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+
+    return res.status(404).end();
+  });
+
   app.get("/api/games", async (req: Request, res: Response) => {
     try {
       const games = await getCatalog();

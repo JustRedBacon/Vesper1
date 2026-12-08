@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Download,
+  ExternalLink,
   Globe,
   Lock,
   Maximize2,
@@ -70,6 +71,13 @@ export function ProxyBrowserView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [downloadBanner, setDownloadBanner] = useState<string | null>(null);
+  const [popupState, setPopupState] = useState<{
+    id: string;
+    url: string;
+    title: string;
+    nonce: number;
+  } | null>(null);
+  const popupIframeRef = useRef<HTMLIFrameElement | null>(null);
   const downloadTimerRef = useRef<number | null>(null);
   const inFlightRef = useRef(false);
   const requestIdRef = useRef(0);
@@ -326,7 +334,15 @@ export function ProxyBrowserView({
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) {
+      const fromPopup = Boolean(
+        popupIframeRef.current?.contentWindow &&
+          event.source === popupIframeRef.current.contentWindow,
+      );
+      const fromMain = Boolean(
+        iframeRef.current?.contentWindow &&
+          event.source === iframeRef.current.contentWindow,
+      );
+      if (!fromPopup && !fromMain) {
         return;
       }
       const data = event.data as
@@ -345,6 +361,9 @@ export function ProxyBrowserView({
             op?: 'set' | 'remove' | 'clear';
             key?: string;
             value?: string;
+            popupId?: string;
+            payload?: unknown;
+            origin?: string;
           }
         | undefined;
       if (!data) return;
@@ -383,7 +402,87 @@ export function ProxyBrowserView({
         return;
       }
 
+      if (data.type === 'vesper-proxy-popup' && data.url) {
+        setPopupState((prev) => ({
+          id: data.popupId || prev?.id || `vp_${Date.now()}`,
+          url: data.url!,
+          title: data.title || 'Popup Window',
+          nonce: (prev?.nonce || 0) + 1,
+        }));
+        return;
+      }
+
+      if (data.type === 'vesper-proxy-popup-close') {
+        setPopupState((prev) => {
+          if (!prev) return null;
+          if (data.popupId && prev.id !== data.popupId) return prev;
+          try {
+            iframeRef.current?.contentWindow?.postMessage(
+              { type: 'vesper-proxy-popup-closed', popupId: prev.id },
+              '*',
+            );
+          } catch {
+            // Ignore postMessage error
+          }
+          return null;
+        });
+        return;
+      }
+
+      if (data.type === 'vesper-proxy-opener-msg') {
+        try {
+          iframeRef.current?.contentWindow?.postMessage(
+            {
+              type: 'vesper-proxy-deliver-opener-msg',
+              payload: data.payload,
+              origin: data.origin,
+            },
+            '*',
+          );
+        } catch {
+          // Ignore postMessage error
+        }
+        return;
+      }
+
+      if (data.type === 'vesper-proxy-popup-msg') {
+        try {
+          popupIframeRef.current?.contentWindow?.postMessage(
+            {
+              type: 'vesper-proxy-deliver-popup-msg',
+              payload: data.payload,
+              origin: data.origin,
+            },
+            '*',
+          );
+        } catch {
+          // Ignore postMessage error
+        }
+        return;
+      }
+
+      if (data.type === 'vesper-proxy-opener-nav' && data.url) {
+        setPopupState(null);
+        navigateTo(data.url);
+        return;
+      }
+
       if (data.type !== 'vesper-proxy-nav' || !data.url) return;
+
+      if (fromPopup) {
+        if (data.navigate) {
+          setPopupState((prev) =>
+            prev
+              ? { ...prev, url: data.url!, title: data.title || prev.title, nonce: prev.nonce + 1 }
+              : null,
+          );
+        } else {
+          setPopupState((prev) =>
+            prev ? { ...prev, url: data.url!, title: data.title || prev.title } : null,
+          );
+        }
+        return;
+      }
 
       if (data.navigate) {
         navigateTo(
@@ -667,11 +766,107 @@ export function ProxyBrowserView({
               title={`Proxy: ${currentUrl}`}
               src={pageState.srcDoc ? undefined : pageState.iframeSrc}
               srcDoc={pageState.srcDoc}
-              sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+              sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
               onLoad={() => setLoading(false)}
               className="w-full h-full border-0 bg-white"
             />
           ) : null}
+
+          {/* Floating In-App Popup Window (preserves opener state & shares proxy session cookies) */}
+          <AnimatePresence>
+            {popupState && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.16 }}
+                className="absolute inset-0 z-30 flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-sm"
+              >
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.96, y: 10 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.96, y: 8 }}
+                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                  className="w-full max-w-[560px] h-[min(86%,660px)] rounded-2xl border border-white/[0.16] bg-[rgb(var(--vesper-surface-rgb)/0.98)] shadow-2xl flex flex-col overflow-hidden"
+                >
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-white/[0.1] bg-black/25 shrink-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Lock className="w-3.5 h-3.5 text-[var(--vesper-accent)] shrink-0" aria-hidden="true" />
+                      <span className="text-xs text-white/90 font-medium truncate">
+                        {popupState.url}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPopupState((p) => (p ? { ...p, nonce: p.nonce + 1 } : null))
+                        }
+                        title="Reload popup"
+                        aria-label="Reload popup"
+                        className="w-7 h-7 rounded-lg flex items-center justify-center text-[#b4b0cd] hover:text-white hover:bg-white/[0.1] cursor-pointer"
+                      >
+                        <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = popupState.url;
+                          setPopupState(null);
+                          navigateTo(target);
+                        }}
+                        title="Open inside main proxy tab"
+                        className="px-2 h-7 rounded-lg text-[11px] font-medium text-[#cbc7e3] hover:text-white hover:bg-white/[0.1] cursor-pointer whitespace-nowrap"
+                      >
+                        Move to tab
+                      </button>
+                      {/^https?:\/\//i.test(popupState.url) && (
+                        <a
+                          href={popupState.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Open directly in browser (for Google/Apple sign-in)"
+                          aria-label="Open directly in browser"
+                          className="w-7 h-7 rounded-lg flex items-center justify-center text-[#b4b0cd] hover:text-white hover:bg-white/[0.1]"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const pid = popupState.id;
+                          setPopupState(null);
+                          try {
+                            iframeRef.current?.contentWindow?.postMessage(
+                              { type: 'vesper-proxy-popup-closed', popupId: pid },
+                              '*',
+                            );
+                          } catch {
+                            // Ignore postMessage error
+                          }
+                        }}
+                        title="Close popup"
+                        aria-label="Close popup"
+                        className="w-7 h-7 rounded-lg flex items-center justify-center text-[#b4b0cd] hover:text-white hover:bg-rose-500/20 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                  <iframe
+                    key={`popup:${popupState.id}:${popupState.nonce}`}
+                    ref={popupIframeRef}
+                    name={`__VESPER_POPUP__:${popupState.id}|__VESPER_STORAGE__:${JSON.stringify(getStorageSeedForUrl(popupState.url))}`}
+                    title={popupState.title || 'Proxy Popup'}
+                    src={`/api/proxy?url=${encodeURIComponent(popupState.url)}&ps=${encodeURIComponent(proxySessionId)}`}
+                    sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
+                    className="w-full flex-1 border-0 bg-white"
+                  />
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <AnimatePresence>
             {downloadBanner && (

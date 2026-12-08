@@ -615,8 +615,9 @@ function rewriteProxyHtml(
   }
   var initialStorage = { local: null, session: null };
   try {
-    if (typeof window.name === "string" && window.name.indexOf("__VESPER_STORAGE__:") === 0) {
-      var parsedInit = JSON.parse(window.name.slice("__VESPER_STORAGE__:".length));
+    var stIdx = typeof window.name === "string" ? window.name.indexOf("__VESPER_STORAGE__:") : -1;
+    if (stIdx >= 0) {
+      var parsedInit = JSON.parse(window.name.slice(stIdx + "__VESPER_STORAGE__:".length));
       if (parsedInit && parsedInit.scope === __vesperLoc.origin) {
         initialStorage.local = parsedInit.local || null;
         initialStorage.session = parsedInit.session || null;
@@ -862,20 +863,155 @@ function rewriteProxyHtml(
       return true;
     };
   }
-  window.open = function (u) {
-    if (typeof u === "string") {
-      var abs = unwrapProxyUrl(u);
-      if (looksDownloadable(abs)) {
-        triggerDownload(abs, "");
-        return null;
-      }
-      try {
-        window.parent.postMessage({ type: "vesper-proxy-nav", url: abs, title: "", navigate: true }, "*");
-      } catch (e) {
-        location.href = toProxied(abs);
-      }
+  var popupHandles = {};
+  var popupSeq = 0;
+  var myPopupId = "";
+  try {
+    if (typeof window.name === "string" && window.name.indexOf("__VESPER_POPUP__:") === 0) {
+      var pPipe = window.name.indexOf("|");
+      myPopupId = pPipe > 17 ? window.name.slice(17, pPipe) : window.name.slice(17);
     }
-    return null;
+  } catch (e) {}
+
+  if (myPopupId) {
+    try {
+      var origClose = window.close;
+      window.close = function () {
+        try {
+          window.parent.postMessage({ type: "vesper-proxy-popup-close", popupId: myPopupId }, "*");
+        } catch (e) {}
+        try { if (origClose) origClose.call(window); } catch (e) {}
+      };
+    } catch (e) {}
+    try {
+      var fakeOpener = {
+        closed: false,
+        focus: function () {},
+        postMessage: function (msg, targetOrigin) {
+          try {
+            window.parent.postMessage({
+              type: "vesper-proxy-opener-msg",
+              popupId: myPopupId,
+              payload: msg,
+              origin: BASE_ORIGIN,
+              targetOrigin: typeof targetOrigin === "string" ? targetOrigin : "*",
+            }, "*");
+          } catch (e) {}
+        },
+        location: {
+          get href() { return BASE_URL; },
+          set href(v) {
+            if (typeof v === "string" && v) {
+              var nextAbs = unwrapProxyUrl(v);
+              try {
+                window.parent.postMessage({ type: "vesper-proxy-opener-nav", popupId: myPopupId, url: nextAbs }, "*");
+              } catch (e) {}
+            }
+          },
+          replace: function (v) { this.href = v; },
+          assign: function (v) { this.href = v; },
+        },
+      };
+      Object.defineProperty(window, "opener", {
+        configurable: true,
+        get: function () { return fakeOpener; },
+      });
+    } catch (e) {}
+  }
+
+  window.addEventListener("message", function (ev) {
+    var d = ev && ev.data;
+    if (!d || typeof d !== "object") return;
+    if (d.type === "vesper-proxy-popup-closed" && d.popupId && popupHandles[d.popupId]) {
+      popupHandles[d.popupId].closed = true;
+      delete popupHandles[d.popupId];
+    } else if (d.type === "vesper-proxy-deliver-opener-msg") {
+      try {
+        window.dispatchEvent(new MessageEvent("message", {
+          data: d.payload,
+          origin: typeof d.origin === "string" ? d.origin : BASE_ORIGIN,
+        }));
+      } catch (e) {}
+    } else if (d.type === "vesper-proxy-deliver-popup-msg") {
+      try {
+        window.dispatchEvent(new MessageEvent("message", {
+          data: d.payload,
+          origin: typeof d.origin === "string" ? d.origin : BASE_ORIGIN,
+        }));
+      } catch (e) {}
+    }
+  });
+
+  window.open = function (u, winName) {
+    var raw = typeof u === "string" ? u.trim() : (u && typeof u.href === "string" ? u.href.trim() : "");
+    var isBlank = !raw || raw === "about:blank";
+    var abs = isBlank ? "" : unwrapProxyUrl(raw);
+    if (abs && looksDownloadable(abs)) {
+      triggerDownload(abs, "");
+      return null;
+    }
+    var pid = "vp_" + (++popupSeq) + "_" + Date.now().toString(36);
+    var titleStr = typeof winName === "string" && winName !== "_blank" ? winName : "";
+    var currentPopupUrl = abs || "about:blank";
+    var sendOpen = function (targetUrl) {
+      if (!targetUrl || targetUrl === "about:blank") return;
+      var resolved = unwrapProxyUrl(targetUrl);
+      if (looksDownloadable(resolved)) {
+        triggerDownload(resolved, "");
+        return;
+      }
+      currentPopupUrl = resolved;
+      try {
+        window.parent.postMessage({
+          type: "vesper-proxy-popup",
+          popupId: pid,
+          url: resolved,
+          title: titleStr,
+        }, "*");
+      } catch (e) {
+        location.href = toProxied(resolved);
+      }
+    };
+
+    var locObj = {
+      get href() { return currentPopupUrl; },
+      set href(v) { if (typeof v === "string") sendOpen(v); },
+      assign: function (v) { if (typeof v === "string") sendOpen(v); },
+      replace: function (v) { if (typeof v === "string") sendOpen(v); },
+      toString: function () { return currentPopupUrl; },
+    };
+
+    var handle = {
+      closed: false,
+      name: titleStr,
+      focus: function () {},
+      blur: function () {},
+      close: function () {
+        this.closed = true;
+        try {
+          window.parent.postMessage({ type: "vesper-proxy-popup-close", popupId: pid }, "*");
+        } catch (e) {}
+      },
+      postMessage: function (msg, targetOrigin) {
+        try {
+          window.parent.postMessage({
+            type: "vesper-proxy-popup-msg",
+            popupId: pid,
+            payload: msg,
+            origin: BASE_ORIGIN,
+            targetOrigin: typeof targetOrigin === "string" ? targetOrigin : "*",
+          }, "*");
+        } catch (e) {}
+      },
+      get location() { return locObj; },
+      set location(v) { if (typeof v === "string") sendOpen(v); },
+    };
+    popupHandles[pid] = handle;
+
+    if (abs && /^https?:/i.test(abs)) {
+      sendOpen(abs);
+    }
+    return handle;
   };
 })();
 </script>`;

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { createByteLimitTransform } from "../_proxyGuard.ts";
 
 export const REPO_RAW_BASE = "https://raw.githubusercontent.com/55gms/55GMS/main/static";
 export const ASSETS_CDN_BASE =
@@ -104,7 +105,10 @@ export async function streamUpstream(
 ): Promise<boolean> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
-  res.on("close", () => controller.abort());
+  const onClose = () => {
+    if (!res.writableEnded) controller.abort();
+  };
+  res.on("close", onClose);
 
   try {
     const headers: Record<string, string> = { "accept-encoding": "identity" };
@@ -135,6 +139,7 @@ export async function streamUpstream(
       return false;
     }
 
+    const maxBytes = IS_VERCEL ? VERCEL_MAX_PROXY_BYTES : 24_000_000;
     // Vercel serverless functions cap response bodies at 4.5 MB; redirect large game binaries directly to CDN
     if (IS_VERCEL && contentLength > VERCEL_MAX_PROXY_BYTES) {
       await upstream.body?.cancel().catch(() => {});
@@ -167,6 +172,7 @@ export async function streamUpstream(
       Readable.fromWeb(
         upstream.body as unknown as import("node:stream/web").ReadableStream,
       ),
+      createByteLimitTransform(maxBytes),
       res,
     );
     return true;
@@ -175,5 +181,8 @@ export async function streamUpstream(
     if (!res.headersSent) return false;
     res.destroy();
     return true;
+  } finally {
+    clearTimeout(timer);
+    res.off("close", onClose);
   }
 }

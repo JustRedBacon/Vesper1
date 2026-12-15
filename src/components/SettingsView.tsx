@@ -1,6 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { getProxyServerInfo, type ProxyServerInfo } from '../lib/epoxyProxy';
+import {
+  getProxyServerInfo,
+  unlockProxyServer,
+  type ProxyServerInfo,
+} from '../lib/epoxyProxy';
 import {
   exportGameSavesBundle,
   getGameSaveSummary,
@@ -126,6 +130,8 @@ export function SettingsView({
   const [wispSaved, setWispSaved] = useState(false);
   const [cloakNotice, setCloakNotice] = useState<string | null>(null);
   const [serverInfo, setServerInfo] = useState<ProxyServerInfo | null>(null);
+  const [proxyCodeInput, setProxyCodeInput] = useState('');
+  const [proxyUnlockMsg, setProxyUnlockMsg] = useState<string | null>(null);
   const [saveSummary, setSaveSummary] = useState<GameSaveSummary>({
     localKeysCount: 0,
     indexedDbCount: 0,
@@ -752,6 +758,58 @@ export function SettingsView({
               'transport',
             )}
           </div>
+
+          {serverInfo?.serverEnabled === false && (
+            <p className="text-xs text-amber-200/90 bg-amber-500/10 border border-amber-400/25 rounded-xl px-3.5 py-2.5">
+              Server HTTP proxy fallback is currently paused to protect deployment bandwidth. Use Epoxy TLS (Wisp) mode.
+            </p>
+          )}
+
+          {serverInfo?.accessCodeRequired && (
+            <div className="space-y-2 rounded-xl bg-white/[0.04] border border-white/[0.1] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-[#cbc7e3]">
+                  Server Proxy Access Code
+                </p>
+                {serverInfo.unlocked && (
+                  <span className="text-[11px] font-medium text-emerald-300">
+                    Unlocked for this session
+                  </span>
+                )}
+              </div>
+              {!serverInfo.unlocked && (
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="password"
+                    value={proxyCodeInput}
+                    onChange={(e) => setProxyCodeInput(e.target.value)}
+                    placeholder="Enter proxy access code..."
+                    className="flex-1 h-9 px-3 rounded-lg bg-white/[0.06] border border-white/[0.14] text-xs text-white placeholder:text-[#8480a1] focus:outline-none focus:border-[rgb(var(--vesper-glow-rgb)/0.55)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!proxyCodeInput.trim()) return;
+                      const res = await unlockProxyServer(proxyCodeInput.trim());
+                      if (res.unlocked) {
+                        setProxyCodeInput('');
+                        setProxyUnlockMsg('Server proxy unlocked.');
+                        getProxyServerInfo(true).then(setServerInfo).catch(() => {});
+                      } else {
+                        setProxyUnlockMsg(res.error || 'Invalid access code.');
+                      }
+                    }}
+                    className="px-3.5 h-9 rounded-lg text-xs font-medium bg-white/[0.14] hover:bg-white/[0.22] border border-white/[0.16] text-white transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Unlock
+                  </button>
+                </div>
+              )}
+              {proxyUnlockMsg && (
+                <p className="text-[11px] text-[#b4b0cd]">{proxyUnlockMsg}</p>
+              )}
+            </div>
+          )}
 
           <form onSubmit={handleSaveWisp} className="space-y-2">
             <label

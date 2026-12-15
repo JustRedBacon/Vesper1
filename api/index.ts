@@ -21,6 +21,27 @@ import {
   UPSTREAM_TIMEOUT_MS,
   streamUpstream,
 } from "./_games/upstream.ts";
+import {
+  PROXY_LIMITS,
+  PROXY_PASS_COOKIE,
+  acquireProxyLease,
+  checkEndpointRateLimit,
+  createByteLimitTransform,
+  extractCookieValue,
+  getClientIp,
+  getConfiguredProxyAccessCode,
+  getOwnHosts,
+  hasConfiguredProxySecret,
+  isAutomatedBotRequest,
+  isDisallowedOriginOrHotlink,
+  isSelfProxyTarget,
+  isServerProxyEnabled,
+  mintProxyToken,
+  readUpstreamBufferWithLimit,
+  setProxyPassCookie,
+  verifyAccessCodeConstantTime,
+  verifyProxyToken,
+} from "./_proxyGuard.ts";
 
 const gzipAsync = promisify(zlib.gzip);
 
@@ -52,13 +73,22 @@ function isBlockedIp(rawIp: string): boolean {
   return true;
 }
 
-async function validateProxyUrl(rawUrl: string): Promise<URL> {
+async function validateProxyUrl(
+  rawUrl: string,
+  ownHosts?: Set<string>,
+): Promise<URL> {
+  if (!rawUrl || rawUrl.length > PROXY_LIMITS.maxUrlLength) {
+    throw new Error("URL exceeds maximum allowed length");
+  }
   const parsed = new URL(rawUrl);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("Only http:// and https:// URLs are allowed");
   }
   if (parsed.username || parsed.password) {
     throw new Error("Embedded URL credentials are not allowed");
+  }
+  if (ownHosts && isSelfProxyTarget(parsed, ownHosts)) {
+    throw new Error("Self-proxying or restricted port is not allowed");
   }
   const host = parsed.hostname.toLowerCase();
   if (
@@ -94,6 +124,7 @@ function toProxyEndpoint(
   base: URL,
   proxyOrigin = "",
   proxySession = "",
+  proxyToken = "",
 ): string {
   const trimmed = rawTarget.trim();
   if (
@@ -109,15 +140,22 @@ function toProxyEndpoint(
       return trimmed;
     }
     const psSuffix = proxySession ? `&ps=${encodeURIComponent(proxySession)}` : "";
-    return `${proxyOrigin}/api/proxy?url=${encodeURIComponent(resolved.href)}${psSuffix}`;
+    const ptSuffix = proxyToken ? `&pt=${encodeURIComponent(proxyToken)}` : "";
+    return `${proxyOrigin}/api/proxy?url=${encodeURIComponent(resolved.href)}${psSuffix}${ptSuffix}`;
   } catch {
     return trimmed;
   }
 }
 
-function rewriteProxyCss(css: string, base: URL, proxyOrigin = ""): string {
+function rewriteProxyCss(
+  css: string,
+  base: URL,
+  proxyOrigin = "",
+  proxySession = "",
+  proxyToken = "",
+): string {
   return css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (_m, q, assetUrl) => {
-    const next = toProxyEndpoint(assetUrl, base, proxyOrigin);
+    const next = toProxyEndpoint(assetUrl, base, proxyOrigin, proxySession, proxyToken);
     return `url(${q}${next}${q})`;
   });
 }
@@ -422,6 +460,7 @@ function rewriteProxyHtml(
   base: URL,
   proxyOrigin = "",
   proxySession = "",
+  proxyToken = "",
 ): string {
   const navShim = `
 <script>
@@ -429,6 +468,7 @@ function rewriteProxyHtml(
   var BASE_URL = ${JSON.stringify(base.href).replace(/</g, "\\u003c")};
   var PROXY_ORIGIN = ${JSON.stringify(proxyOrigin).replace(/</g, "\\u003c")};
   var PROXY_SESSION = ${JSON.stringify(proxySession).replace(/</g, "\\u003c")};
+  var PROXY_TOKEN = ${JSON.stringify(proxyToken).replace(/</g, "\\u003c")};
   var DOWNLOAD_EXT_RE = /\\.(zip|7z|rar|tar|gz|tgz|bz2|xz|exe|msi|dmg|pkg|deb|rpm|appimage|apk|ipa|iso|bin|rom|nes|snes|gba|nds|pdf|docx?|xlsx?|pptx?|csv|mp3|wav|ogg|flac|mp4|webm|mov)(\\?|$|#)/i;
   var DOWNLOAD_PATH_RE = /\\/(download|downloads)(\\/|$|\\?)/i;
   var rawFetch = window.fetch ? window.fetch.bind(window) : null;
@@ -493,6 +533,9 @@ function rewriteProxyHtml(
       if (PROXY_SESSION && outExisting.indexOf("ps=") === -1) {
         outExisting += (outExisting.indexOf("?") !== -1 ? "&" : "?") + "ps=" + encodeURIComponent(PROXY_SESSION);
       }
+      if (PROXY_TOKEN && outExisting.indexOf("pt=") === -1) {
+        outExisting += (outExisting.indexOf("?") !== -1 ? "&" : "?") + "pt=" + encodeURIComponent(PROXY_TOKEN);
+      }
       return outExisting;
     }
     try {
@@ -500,6 +543,7 @@ function rewriteProxyHtml(
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return u;
       var out = getOriginPrefix() + "/api/proxy?url=" + encodeURIComponent(parsed.href);
       if (PROXY_SESSION) out += "&ps=" + encodeURIComponent(PROXY_SESSION);
+      if (PROXY_TOKEN) out += "&pt=" + encodeURIComponent(PROXY_TOKEN);
       if (isDownload) out += "&dl=1";
       if (includeRef) {
         try {
@@ -1033,7 +1077,7 @@ function rewriteProxyHtml(
       const idx = preservedScripts.length;
       const rewrittenAttrs = String(attrs || "").replace(
         /\b(src)=["']([^"']+)["']/gi,
-        (_a, attr, val) => `${attr}="${toProxyEndpoint(val, effectiveBase, proxyOrigin, proxySession)}"`,
+        (_a, attr, val) => `${attr}="${toProxyEndpoint(val, effectiveBase, proxyOrigin, proxySession, proxyToken)}"`,
       );
       const hasSrc = /\bsrc\s*=/i.test(String(attrs || ""));
       const typeMatch = String(attrs || "").match(/\btype\s*=\s*["']([^"']+)["']/i);
@@ -1056,17 +1100,17 @@ function rewriteProxyHtml(
     .replace(
       /<meta\b([^>]*http-equiv=["']refresh["'][^>]*content=["']\s*\d+\s*;\s*url=)([^"']+)(["'][^>]*)>/gi,
       (_m, pre, targetUrl, post) =>
-        `<meta${pre}${toProxyEndpoint(targetUrl, effectiveBase, proxyOrigin, proxySession)}${post}>`,
+        `<meta${pre}${toProxyEndpoint(targetUrl, effectiveBase, proxyOrigin, proxySession, proxyToken)}${post}>`,
     )
     .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, open, css, close) => {
       const rewrittenCss = String(css).replace(
         /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi,
-        (_u, q, assetUrl) => `url(${q}${toProxyEndpoint(assetUrl, effectiveBase, proxyOrigin, proxySession)}${q})`,
+        (_u, q, assetUrl) => `url(${q}${toProxyEndpoint(assetUrl, effectiveBase, proxyOrigin, proxySession, proxyToken)}${q})`,
       );
       return `${open}${rewrittenCss}${close}`;
     })
     .replace(/\b(href|src|action|poster|data-src)=["']([^"']+)["']/gi, (_m, attr, val) => {
-      const next = toProxyEndpoint(val, effectiveBase, proxyOrigin, proxySession);
+      const next = toProxyEndpoint(val, effectiveBase, proxyOrigin, proxySession, proxyToken);
       return `${attr}="${next}"`;
     })
     .replace(/\bsrcset=["']([^"']+)["']/gi, (_m, val) => {
@@ -1075,7 +1119,7 @@ function rewriteProxyHtml(
         .map((part) => {
           const pieces = part.trim().split(/\s+/);
           if (!pieces[0]) return part;
-          pieces[0] = toProxyEndpoint(pieces[0], effectiveBase, proxyOrigin, proxySession);
+          pieces[0] = toProxyEndpoint(pieces[0], effectiveBase, proxyOrigin, proxySession, proxyToken);
           return pieces.join(" ");
         })
         .join(", ");
@@ -1305,12 +1349,29 @@ function renderFallbackSearchHtml(
 
 export function createApp() {
   const app = express();
+  app.disable("x-powered-by");
   const isProduction = process.env.NODE_ENV === "production";
   const distDir = path.resolve(ROOT_DIR, "dist");
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (req.path === "/api/proxy") return next();
-    return express.json()(req, res, next);
+    return express.json({ limit: "512kb" })(req, res, next);
+  });
+
+  app.get("/robots.txt", (_req: Request, res: Response) => {
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.send(
+      [
+        "User-agent: *",
+        "Disallow: /api/",
+        "Disallow: /_assets_cdn/",
+        "Disallow: /_gn_",
+        "Disallow: /_seraph/",
+        "Disallow: /_tglsc/",
+        "Disallow: /misc/",
+      ].join("\n"),
+    );
   });
 
   // 1. Arcade & Proxy API Routes
@@ -1318,14 +1379,74 @@ export function createApp() {
     res.json({ ok: true, runtime: IS_VERCEL ? "vercel" : "node" });
   });
 
-  app.get("/api/proxy/info", (_req: Request, res: Response) => {
-    res.json({
+  app.get("/api/proxy/info", (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+
+    const ownHosts = getOwnHosts(req);
+    if (
+      isAutomatedBotRequest(req) ||
+      isDisallowedOriginOrHotlink(req, ownHosts, { allowNullOrigin: false })
+    ) {
+      return res.status(403).json({ error: "Direct automated proxy access is blocked." });
+    }
+
+    const ip = getClientIp(req);
+    const rate = checkEndpointRateLimit("proxy-info", ip, 40, 60_000);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).json({ error: "Too many proxy session requests." });
+    }
+
+    const existingCookieToken = extractCookieValue(req, PROXY_PASS_COOKIE);
+    const existingCheck = existingCookieToken
+      ? verifyProxyToken(existingCookieToken, ip)
+      : { valid: false, unlocked: false };
+
+    const accessCodeRequired = Boolean(getConfiguredProxyAccessCode());
+    const unlocked = !accessCodeRequired || (existingCheck.valid && existingCheck.unlocked);
+    const proxyToken = mintProxyToken(ip, unlocked);
+    setProxyPassCookie(req, res, proxyToken);
+
+    return res.json({
       epoxyTls: true,
       wispAvailable: !IS_VERCEL,
       wispPath: "/wisp/",
       chatWsAvailable: !IS_VERCEL,
       chatWsPath: "/ws/chat",
+      serverEnabled: isServerProxyEnabled(),
+      accessCodeRequired,
+      unlocked,
+      strictTokenSigning: hasConfiguredProxySecret(),
+      proxyToken,
     });
+  });
+
+  app.post("/api/proxy/unlock", (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    const ownHosts = getOwnHosts(req);
+    if (
+      isAutomatedBotRequest(req) ||
+      isDisallowedOriginOrHotlink(req, ownHosts, { allowNullOrigin: false })
+    ) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+
+    const ip = getClientIp(req);
+    const rate = checkEndpointRateLimit("proxy-unlock", ip, 8, 15 * 60 * 1000);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).json({ error: "Too many unlock attempts. Try again later." });
+    }
+
+    const candidate = typeof req.body?.code === "string" ? req.body.code.trim() : "";
+    if (!verifyAccessCodeConstantTime(candidate)) {
+      return res.status(403).json({ error: "Invalid proxy access code." });
+    }
+
+    const proxyToken = mintProxyToken(ip, true);
+    setProxyPassCookie(req, res, proxyToken);
+    return res.json({ unlocked: true, proxyToken });
   });
 
   // 1a. Custom Vesper Accounts & Chat API (No Firebase required)
@@ -1610,18 +1731,39 @@ export function createApp() {
     return matched.reverse().join("; ");
   };
 
-  const applyProxyCorsHeaders = (req: Request, res: Response, isPreflight = false) => {
+  const applyProxyCorsHeaders = (
+    req: Request,
+    res: Response,
+    ownHosts: Set<string>,
+    isPreflight = false,
+  ) => {
     const reqOrigin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
     const reqHeaders = String(
       req.headers["access-control-request-headers"] ||
-        (reqOrigin ? "Content-Type, Authorization, X-Requested-With" : "*"),
+        "Content-Type, Authorization, X-Requested-With, X-Vesper-Proxy-Token",
     );
     if (reqOrigin) {
-      res.setHeader("Access-Control-Allow-Origin", reqOrigin);
-      res.setHeader("Access-Control-Allow-Credentials", "true");
-      res.setHeader("Vary", "Origin");
-    } else {
-      res.setHeader("Access-Control-Allow-Origin", "*");
+      let allowedOrigin = "";
+      if (reqOrigin === "null") {
+        allowedOrigin = "null";
+      } else {
+        try {
+          const parsedOrigin = new URL(reqOrigin);
+          if (
+            ownHosts.has(parsedOrigin.host.toLowerCase()) ||
+            ownHosts.has(parsedOrigin.hostname.toLowerCase())
+          ) {
+            allowedOrigin = reqOrigin;
+            res.setHeader("Access-Control-Allow-Credentials", "true");
+          }
+        } catch {
+          allowedOrigin = "";
+        }
+      }
+      if (allowedOrigin) {
+        res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
+        res.setHeader("Vary", "Origin");
+      }
     }
     if (isPreflight) {
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS");
@@ -1631,20 +1773,92 @@ export function createApp() {
   };
 
   app.options("/api/proxy", (req: Request, res: Response) => {
-    applyProxyCorsHeaders(req, res, true);
-    res.status(204).end();
+    const ownHosts = getOwnHosts(req);
+    if (isDisallowedOriginOrHotlink(req, ownHosts, { allowNullOrigin: true })) {
+      return res.status(403).end();
+    }
+    applyProxyCorsHeaders(req, res, ownHosts, true);
+    return res.status(204).end();
   });
 
   app.all(
     "/api/proxy",
-    express.raw({ type: "*/*", limit: "2mb" }),
+    express.raw({ type: "*/*", limit: "1mb" }),
     async (req: Request, res: Response) => {
-      applyProxyCorsHeaders(req, res, false);
+      const ownHosts = getOwnHosts(req);
+      res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+      res.setHeader("Cache-Control", "no-store");
+
+      if (!isServerProxyEnabled()) {
+        return res.status(503).json({
+          error:
+            "Server HTTP proxy is paused to protect deployment capacity. Switch Proxy Mode to Epoxy TLS (Wisp) in Settings.",
+          code: "PROXY_DISABLED",
+        });
+      }
+
+      if (
+        isAutomatedBotRequest(req) ||
+        isDisallowedOriginOrHotlink(req, ownHosts, { allowNullOrigin: true })
+      ) {
+        return res.status(403).json({
+          error: "External hotlinking and automated proxy requests are not allowed.",
+          code: "PROXY_FORBIDDEN",
+        });
+      }
+
+      applyProxyCorsHeaders(req, res, ownHosts, false);
       const reqOrigin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+
+      const ip = getClientIp(req);
+      const queryToken = typeof req.query.pt === "string" ? req.query.pt.trim() : "";
+      const headerToken =
+        typeof req.headers["x-vesper-proxy-token"] === "string"
+          ? req.headers["x-vesper-proxy-token"].trim()
+          : "";
+      const cookieToken = extractCookieValue(req, PROXY_PASS_COOKIE);
+
+      const candidateTokens = [queryToken, headerToken, cookieToken].filter(Boolean);
+      let tokenVerified = false;
+      let tokenUnlocked = false;
+      let instanceMismatch = false;
+
+      for (const candidate of candidateTokens) {
+        const checked = verifyProxyToken(candidate, ip);
+        if (checked.valid) {
+          tokenVerified = true;
+          tokenUnlocked = checked.unlocked;
+          break;
+        }
+        if (checked.reason === "instance-mismatch") {
+          instanceMismatch = true;
+        }
+      }
+
+      const accessCodeRequired = Boolean(getConfiguredProxyAccessCode());
+      if (accessCodeRequired && (!tokenVerified || !tokenUnlocked)) {
+        return res.status(401).json({
+          error: "Enter the proxy access code in Proxy Settings to use the server proxy.",
+          code: "ACCESS_CODE_REQUIRED",
+        });
+      }
+
+      const allowCrossInstanceFallback =
+        IS_VERCEL && !hasConfiguredProxySecret() && instanceMismatch && !accessCodeRequired;
+
+      if (!tokenVerified && !allowCrossInstanceFallback) {
+        return res.status(403).json({
+          error: "A valid Vesper proxy session is required.",
+          code: "PROXY_TOKEN_REQUIRED",
+        });
+      }
 
       const rawTarget = String(req.query.url || "").trim();
       if (!rawTarget) {
         return res.status(400).json({ error: "Missing url query parameter" });
+      }
+      if (rawTarget.length > PROXY_LIMITS.maxUrlLength) {
+        return res.status(400).json({ error: "URL exceeds maximum length" });
       }
 
       const method = req.method.toUpperCase();
@@ -1652,7 +1866,21 @@ export function createApp() {
         return res.status(405).json({ error: "Method not allowed" });
       }
 
+      const lease = acquireProxyLease(ip, method, tokenVerified ? 1 : 0.5);
+      if (!lease.allowed) {
+        if (lease.retryAfterSec) {
+          res.setHeader("Retry-After", String(lease.retryAfterSec));
+        }
+        return res.status(lease.status).json({
+          error: lease.error || "Proxy rate limit exceeded.",
+          code: "PROXY_RATE_LIMITED",
+        });
+      }
+
       const proxySession = sanitizeProxySession(req.query.ps);
+      const activeProxyToken = tokenVerified
+        ? queryToken || headerToken || cookieToken
+        : mintProxyToken(ip, !accessCodeRequired);
       const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https")
         .split(",")[0]
         .trim();
@@ -1662,11 +1890,15 @@ export function createApp() {
       const proxyOrigin = host ? `${proto}://${host}` : "";
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+      const timer = setTimeout(() => controller.abort(), PROXY_LIMITS.upstreamTimeoutMs);
+      const onResClose = () => {
+        if (!res.writableEnded) controller.abort();
+      };
+      res.on("close", onResClose);
 
       try {
         const unwrappedTarget = unwrapSearchRedirectHref(rawTarget);
-        let currentUrl = await validateProxyUrl(unwrappedTarget);
+        let currentUrl = await validateProxyUrl(unwrappedTarget, ownHosts);
         const isExplicitDownload = String(req.query.dl || "") === "1";
         let validatedReferer = `${currentUrl.origin}/`;
         const rawRef = String(req.query.ref || "").trim();
@@ -1689,7 +1921,7 @@ export function createApp() {
         let upstream: globalThis.Response | null = null;
         let hops = 0;
 
-        while (hops <= 5) {
+        while (hops <= PROXY_LIMITS.maxRedirects) {
           const headers: Record<string, string> = {
             "user-agent":
               "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
@@ -1720,6 +1952,7 @@ export function createApp() {
                 lowerKey.startsWith("x-") &&
                 !lowerKey.startsWith("x-forwarded-") &&
                 !lowerKey.startsWith("x-vercel-") &&
+                lowerKey !== "x-vesper-proxy-token" &&
                 typeof hdrVal === "string"
               ) {
                 headers[lowerKey] = hdrVal;
@@ -1760,7 +1993,7 @@ export function createApp() {
           ) {
             const loc = upstream.headers.get("location")!;
             await upstream.body?.cancel().catch(() => {});
-            currentUrl = await validateProxyUrl(new URL(loc, currentUrl).href);
+            currentUrl = await validateProxyUrl(new URL(loc, currentUrl).href, ownHosts);
             hops++;
             continue;
           }
@@ -1785,7 +2018,7 @@ export function createApp() {
           const buf = Buffer.from(payload, "utf8");
           if (acceptsGzip && buf.length > 8192) {
             const gz = await gzipAsync(buf);
-            if (!IS_VERCEL || gz.length <= 4_200_000) {
+            if (!IS_VERCEL || gz.length <= PROXY_LIMITS.maxGzipOutputBytes) {
               res.status(statusCode);
               res.setHeader("Content-Type", ct);
               res.setHeader("Content-Encoding", "gzip");
@@ -1793,15 +2026,16 @@ export function createApp() {
               return res.send(gz);
             }
           }
-          if (IS_VERCEL && buf.length > 4_200_000) {
-            return res.redirect(302, currentUrl.href);
+          if (IS_VERCEL && buf.length > PROXY_LIMITS.maxGzipOutputBytes) {
+            return res.status(413).json({
+              error: "Proxied page exceeds deployment transfer limit.",
+            });
           }
           res.status(statusCode);
           res.setHeader("Content-Type", ct);
           return res.send(buf);
         };
 
-        res.setHeader("Cache-Control", "no-store");
         res.setHeader("X-Vesper-Proxied-Url", currentUrl.href);
 
         const upstreamDisposition = upstream.headers.get("content-disposition") || "";
@@ -1832,10 +2066,19 @@ export function createApp() {
           !isAttachmentUpstream &&
           (lowerCt.includes("text/html") || lowerCt.includes("application/xhtml"))
         ) {
-          let text = await upstream.text();
+          const { buffer: htmlBuf, exceeded } = await readUpstreamBufferWithLimit(
+            upstream,
+            PROXY_LIMITS.maxTextBytes,
+            lease.recordBytes,
+          );
+          if (exceeded) {
+            return res.status(413).json({
+              error: "Page exceeds proxy size limit.",
+            });
+          }
+          let text = htmlBuf.toString("utf8");
           let statusCode = upstream.status;
 
-          // If DuckDuckGo blocks a shared cloud IP (e.g. Vercel 202/403 bot challenge), retry Lite or render fallback search results
           if (
             currentUrl.hostname.endsWith("duckduckgo.com") &&
             (statusCode === 202 ||
@@ -1863,9 +2106,16 @@ export function createApp() {
                     "accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
                     "accept-language": "en-US,en;q=0.9",
                   },
+                  signal: controller.signal,
                 });
-                const liteHtml = await liteResp.text();
+                const liteRead = await readUpstreamBufferWithLimit(
+                  liteResp,
+                  PROXY_LIMITS.maxTextBytes,
+                  lease.recordBytes,
+                );
+                const liteHtml = liteRead.buffer.toString("utf8");
                 if (
+                  !liteRead.exceeded &&
                   liteResp.ok &&
                   !liteHtml.includes("anonymized error code") &&
                   !liteHtml.includes("bots use DuckDuckGo")
@@ -1888,30 +2138,47 @@ export function createApp() {
               text.includes("challenge-form")
             ) {
               const fallbackResults = qParam
-                ? await fetchFallbackSearchResults(qParam)
+                ? await fetchFallbackSearchResults(qParam, controller.signal)
                 : [];
               const fallbackHtml = renderFallbackSearchHtml(qParam, fallbackResults);
               return await sendTextWithCompression(
                 200,
                 "text/html; charset=utf-8",
-                rewriteProxyHtml(fallbackHtml, currentUrl, proxyOrigin, proxySession),
+                rewriteProxyHtml(fallbackHtml, currentUrl, proxyOrigin, proxySession, activeProxyToken),
               );
             }
+          }
+
+          if (!tokenVerified) {
+            setProxyPassCookie(req, res, activeProxyToken);
           }
 
           return await sendTextWithCompression(
             statusCode,
             "text/html; charset=utf-8",
-            rewriteProxyHtml(text, currentUrl, proxyOrigin, proxySession),
+            rewriteProxyHtml(text, currentUrl, proxyOrigin, proxySession, activeProxyToken),
           );
         }
 
         if (!isExplicitDownload && !isAttachmentUpstream && lowerCt.includes("text/css")) {
-          const css = await upstream.text();
+          const { buffer: cssBuf, exceeded } = await readUpstreamBufferWithLimit(
+            upstream,
+            PROXY_LIMITS.maxTextBytes,
+            lease.recordBytes,
+          );
+          if (exceeded) {
+            return res.status(413).json({ error: "Stylesheet exceeds proxy size limit" });
+          }
           return await sendTextWithCompression(
             upstream.status,
             "text/css; charset=utf-8",
-            rewriteProxyCss(css, currentUrl, proxyOrigin),
+            rewriteProxyCss(
+              cssBuf.toString("utf8"),
+              currentUrl,
+              proxyOrigin,
+              proxySession,
+              activeProxyToken,
+            ),
           );
         }
 
@@ -1921,13 +2188,15 @@ export function createApp() {
           (lowerCt.includes("javascript") || lowerCt.includes("ecmascript"));
 
         if (isJsResource && method !== "HEAD") {
-          const rawJs = await upstream.text();
-          const maxRaw = IS_VERCEL ? 16_000_000 : 20_000_000;
-          if (Buffer.byteLength(rawJs, "utf8") > maxRaw) {
-            if (IS_VERCEL) return res.redirect(302, currentUrl.href);
-            return res.status(413).json({ error: "Proxied resource exceeds size limit" });
+          const { buffer: jsBuf, exceeded } = await readUpstreamBufferWithLimit(
+            upstream,
+            PROXY_LIMITS.maxTextBytes,
+            lease.recordBytes,
+          );
+          if (exceeded) {
+            return res.status(413).json({ error: "Script exceeds proxy size limit" });
           }
-          const rewrittenJs = rewriteLocationAssignments(rawJs);
+          const rewrittenJs = rewriteLocationAssignments(jsBuf.toString("utf8"));
           return await sendTextWithCompression(upstream.status, contentType, rewrittenJs);
         }
 
@@ -1940,15 +2209,17 @@ export function createApp() {
             lowerCt.startsWith("text/"));
 
         if (isCompressibleText && method !== "HEAD") {
-          const buf = Buffer.from(await upstream.arrayBuffer());
-          const maxRaw = IS_VERCEL ? 16_000_000 : 20_000_000;
-          if (buf.length > maxRaw) {
-            if (IS_VERCEL) return res.redirect(302, currentUrl.href);
+          const { buffer: buf, exceeded } = await readUpstreamBufferWithLimit(
+            upstream,
+            PROXY_LIMITS.maxTextBytes,
+            lease.recordBytes,
+          );
+          if (exceeded) {
             return res.status(413).json({ error: "Proxied resource exceeds size limit" });
           }
           if (acceptsGzip && buf.length > 8192) {
             const gz = await gzipAsync(buf);
-            if (!IS_VERCEL || gz.length <= 4_200_000) {
+            if (!IS_VERCEL || gz.length <= PROXY_LIMITS.maxGzipOutputBytes) {
               res.status(upstream.status);
               res.setHeader("Content-Type", contentType);
               res.setHeader("Content-Encoding", "gzip");
@@ -1956,22 +2227,19 @@ export function createApp() {
               return res.send(gz);
             }
           }
-          if (IS_VERCEL && buf.length > 4_200_000) {
-            return res.redirect(302, currentUrl.href);
+          if (IS_VERCEL && buf.length > PROXY_LIMITS.maxGzipOutputBytes) {
+            return res.status(413).json({ error: "Proxied resource exceeds size limit" });
           }
           res.status(upstream.status);
           res.setHeader("Content-Type", contentType);
           return res.send(buf);
         }
 
-        const maxBytes = IS_VERCEL ? 4_400_000 : 32_000_000;
+        const maxBytes = PROXY_LIMITS.maxBinaryBytes;
         const upstreamLength = upstream.headers.get("content-length") || "";
         const contentLength = Number(upstreamLength || 0);
         if (contentLength > maxBytes) {
           await upstream.body?.cancel().catch(() => {});
-          if (IS_VERCEL && (method === "GET" || method === "HEAD")) {
-            return res.redirect(302, currentUrl.href);
-          }
           return res.status(413).json({ error: "Proxied resource exceeds size limit" });
         }
 
@@ -1988,15 +2256,26 @@ export function createApp() {
           Readable.fromWeb(
             upstream.body as unknown as import("node:stream/web").ReadableStream,
           ),
+          createByteLimitTransform(maxBytes, lease.recordBytes),
           res,
         );
       } catch (error) {
         clearTimeout(timer);
         if (!res.headersSent) {
-          const message =
-            error instanceof Error ? error.message : "Proxy request failed";
-          res.status(502).json({ error: message });
+          const isAbort =
+            error instanceof Error &&
+            (error.name === "AbortError" || error.message === "PROXY_BANDWIDTH_LIMIT_EXCEEDED");
+          const message = isAbort
+            ? "Proxy transfer stopped (timeout or size limit exceeded)."
+            : error instanceof Error
+              ? error.message
+              : "Proxy request failed";
+          res.status(isAbort ? 413 : 502).json({ error: message });
         }
+      } finally {
+        clearTimeout(timer);
+        res.off("close", onResClose);
+        lease.release();
       }
     },
   );
@@ -2360,6 +2639,12 @@ export function createApp() {
   }
 
   app.get("/api/youtube/search", async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const rate = checkEndpointRateLimit("yt-search", ip, 35, 60_000);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).json({ error: "Too many search requests. Slow down." });
+    }
     const rawQuery = typeof req.query.q === "string" ? req.query.q.trim() : "";
     const rawCategory =
       typeof req.query.category === "string"
@@ -2642,6 +2927,19 @@ export function createApp() {
     if (req.method !== "GET" && req.method !== "HEAD") {
       return res.status(405).json({ error: "Method not allowed" });
     }
+    const ownHosts = getOwnHosts(req);
+    if (
+      isAutomatedBotRequest(req) ||
+      isDisallowedOriginOrHotlink(req, ownHosts, { allowNullOrigin: true })
+    ) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+    const ip = getClientIp(req);
+    const rate = checkEndpointRateLimit("yt-stream", ip, 40, 60_000);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).json({ error: "Too many video stream requests." });
+    }
     const id = String(req.params.id || "").trim();
     if (!/^[A-Za-z0-9_-]{11}$/.test(id)) {
       return res.status(400).json({ error: "Invalid YouTube video ID" });
@@ -2675,6 +2973,10 @@ export function createApp() {
     const fetchSlice = async (targetUrl: string) => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 14_000);
+      const onClose = () => {
+        if (!res.writableEnded) controller.abort();
+      };
+      res.on("close", onClose);
       try {
         const headers: Record<string, string> = {
           "user-agent": YT_VR_USER_AGENT,
@@ -2688,9 +2990,11 @@ export function createApp() {
           signal: controller.signal,
         });
         clearTimeout(timer);
+        res.off("close", onClose);
         return upstream;
       } catch {
         clearTimeout(timer);
+        res.off("close", onClose);
         return null;
       }
     };
@@ -2727,7 +3031,11 @@ export function createApp() {
     }
 
     try {
-      await pipeline(Readable.fromWeb(upstream.body as any), res);
+      await pipeline(
+        Readable.fromWeb(upstream.body as any),
+        createByteLimitTransform(chunkLimit + 65_536),
+        res,
+      );
     } catch {
       if (!res.headersSent) {
         res.status(502).json({ error: "Video stream interrupted" });
@@ -2737,6 +3045,12 @@ export function createApp() {
 
   // 1c. Vesper AI Chat Endpoint (Server-side Gemini API)
   app.post("/api/ai/chat", async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const rate = checkEndpointRateLimit("ai-chat", ip, 20, 60_000);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).json({ error: "Too many AI requests. Please wait a moment." });
+    }
     const apiKey = String(process.env.GEMINI_API_KEY || "").trim();
     if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
       return res.status(503).json({
@@ -3174,6 +3488,19 @@ export function createApp() {
   });
 
   app.get("/api/music/stream", async (req: Request, res: Response) => {
+    const ownHosts = getOwnHosts(req);
+    if (
+      isAutomatedBotRequest(req) ||
+      isDisallowedOriginOrHotlink(req, ownHosts, { allowNullOrigin: true })
+    ) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+    const ip = getClientIp(req);
+    const rate = checkEndpointRateLimit("music-stream", ip, 45, 60_000);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).json({ error: "Too many music stream requests." });
+    }
     const provider = String(req.query.provider || "").trim().toLowerCase();
     const id = String(req.query.id || "").trim();
     if (!provider || !id || !/^[A-Za-z0-9_.:-]{1,80}$/.test(id)) {
@@ -3206,12 +3533,24 @@ export function createApp() {
   });
 
   app.get("/api/music/cover", async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const rate = checkEndpointRateLimit("music-cover", ip, 60, 60_000);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).json({ error: "Too many cover requests." });
+    }
     const rawUrl = typeof req.query.url === "string" ? req.query.url.trim() : "";
     if (!rawUrl) {
       return res.status(400).json({ error: "Missing cover URL" });
     }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8_000);
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on("close", onClose);
     try {
-      const parsed = await validateProxyUrl(rawUrl);
+      const parsed = await validateProxyUrl(rawUrl, getOwnHosts(req));
       if (
         parsed.protocol !== "https:" ||
         (!parsed.hostname.includes("dzcdn.net") &&
@@ -3223,19 +3562,26 @@ export function createApp() {
       }
       const upstream = await fetch(parsed.href, {
         headers: { "user-agent": "VesperMusic/2.0" },
+        signal: controller.signal,
       });
       if (!upstream.ok) {
         return res.status(502).json({ error: "Cover unavailable" });
       }
       const ct = upstream.headers.get("content-type") || "image/jpeg";
+      const { buffer, exceeded } = await readUpstreamBufferWithLimit(upstream, 2_000_000);
+      if (exceeded) {
+        return res.status(413).json({ error: "Cover exceeds size limit" });
+      }
       res.setHeader("Content-Type", ct);
       res.setHeader("Cache-Control", "public, max-age=86400");
-      if (!upstream.body) return res.end();
-      await pipeline(Readable.fromWeb(upstream.body as any), res);
+      return res.send(buffer);
     } catch {
       if (!res.headersSent) {
         res.status(502).json({ error: "Cover proxy failed" });
       }
+    } finally {
+      clearTimeout(timer);
+      res.off("close", onClose);
     }
   });
 

@@ -1,0 +1,10 @@
+User-agent: *
+Disallow: /api/
+Disallow: /_assets_cdn/
+Disallow: /_gn_
+Disallow: /_seraph/
+Disallow: /_tglsc/
+Disallow: /_chilibowl/
+Disallow: /_flash/
+Disallow: /_ellieeet/
+Disallow: /misc/

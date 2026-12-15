@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import {
   EPOXY_TLS_VERSION,
+  ensureProxyToken,
+  getCachedProxyToken,
   isDownloadableProxyUrl,
   loadUrlViaProxy,
   resolveInputToUrl,
@@ -191,8 +193,10 @@ export function ProxyBrowserView({
         }
       }
 
+      const token = await ensureProxyToken();
       const downloadEndpoint =
         `/api/proxy?url=${encodeURIComponent(parsedTarget.href)}&dl=1` +
+        (token ? `&pt=${encodeURIComponent(token)}` : '') +
         (safeRef ? `&ref=${encodeURIComponent(safeRef)}` : '');
 
       const guessedName =
@@ -859,7 +863,11 @@ export function ProxyBrowserView({
                     ref={popupIframeRef}
                     name={`__VESPER_POPUP__:${popupState.id}|__VESPER_STORAGE__:${JSON.stringify(getStorageSeedForUrl(popupState.url))}`}
                     title={popupState.title || 'Proxy Popup'}
-                    src={`/api/proxy?url=${encodeURIComponent(popupState.url)}&ps=${encodeURIComponent(proxySessionId)}`}
+                    src={`/api/proxy?url=${encodeURIComponent(popupState.url)}&ps=${encodeURIComponent(proxySessionId)}${
+                      getCachedProxyToken()
+                        ? `&pt=${encodeURIComponent(getCachedProxyToken())}`
+                        : ''
+                    }`}
                     sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
                     className="w-full flex-1 border-0 bg-white"
                   />

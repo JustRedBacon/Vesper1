@@ -69,9 +69,14 @@ export interface ProxyServerInfo {
   epoxyTls: boolean;
   wispAvailable: boolean;
   wispPath: string;
+  serverEnabled?: boolean;
+  accessCodeRequired?: boolean;
+  unlocked?: boolean;
+  proxyToken?: string;
 }
 
 let cachedServerInfo: ProxyServerInfo | null = null;
+let cachedServerInfoAt = 0;
 const epoxyClients = new Map<string, Promise<EpoxyTransport>>();
 let epoxyWasmBroken = false;
 
@@ -95,18 +100,65 @@ function withTimeout<T>(
   });
 }
 
-export async function getProxyServerInfo(): Promise<ProxyServerInfo> {
-  if (cachedServerInfo) return cachedServerInfo;
+export function getCachedProxyToken(): string {
+  return cachedServerInfo?.proxyToken || '';
+}
+
+export async function getProxyServerInfo(forceRefresh = false): Promise<ProxyServerInfo> {
+  if (
+    !forceRefresh &&
+    cachedServerInfo &&
+    Date.now() - cachedServerInfoAt < 30 * 60 * 1000
+  ) {
+    return cachedServerInfo;
+  }
   try {
     const resp = await fetch('/api/proxy/info');
     if (resp.ok) {
       cachedServerInfo = (await resp.json()) as ProxyServerInfo;
+      cachedServerInfoAt = Date.now();
       return cachedServerInfo;
     }
   } catch {
     // Fallback below
   }
   return { epoxyTls: true, wispAvailable: false, wispPath: '/wisp/' };
+}
+
+export async function ensureProxyToken(): Promise<string> {
+  const info = await getProxyServerInfo(!cachedServerInfo?.proxyToken);
+  return info.proxyToken || '';
+}
+
+export async function unlockProxyServer(code: string): Promise<{ unlocked: boolean; error?: string }> {
+  try {
+    const resp = await fetch('/api/proxy/unlock', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      unlocked?: boolean;
+      proxyToken?: string;
+      error?: string;
+    };
+    if (!resp.ok || !data.unlocked) {
+      return { unlocked: false, error: data.error || 'Invalid access code' };
+    }
+    if (cachedServerInfo) {
+      cachedServerInfo = {
+        ...cachedServerInfo,
+        unlocked: true,
+        proxyToken: data.proxyToken || cachedServerInfo.proxyToken,
+      };
+      cachedServerInfoAt = Date.now();
+    } else {
+      await getProxyServerInfo(true);
+    }
+    return { unlocked: true };
+  } catch {
+    return { unlocked: false, error: 'Unable to verify access code' };
+  }
 }
 
 export function resolveWispUrl(
@@ -229,6 +281,7 @@ function toSubresourceProxy(
   rawTarget: string,
   base: URL,
   proxySessionId = '',
+  proxyToken = '',
 ): string {
   const trimmed = rawTarget.trim();
   if (
@@ -244,7 +297,8 @@ function toSubresourceProxy(
       return trimmed;
     }
     const psSuffix = proxySessionId ? `&ps=${encodeURIComponent(proxySessionId)}` : '';
-    return `${window.location.origin}/api/proxy?url=${encodeURIComponent(resolved.href)}${psSuffix}`;
+    const ptSuffix = proxyToken ? `&pt=${encodeURIComponent(proxyToken)}` : '';
+    return `${window.location.origin}/api/proxy?url=${encodeURIComponent(resolved.href)}${psSuffix}${ptSuffix}`;
   } catch {
     return trimmed;
   }
@@ -567,6 +621,7 @@ function rewriteEpoxyHtml(
   base: URL,
   proxySessionId = '',
   initialStorage: ProxyStorageSeed = {},
+  proxyToken = '',
 ): { html: string; title: string } {
   let effectiveBase = base;
   const baseMatch = html.match(/<base\b[^>]*href=["']([^"']+)["'][^>]*>/i);
@@ -587,6 +642,7 @@ function rewriteEpoxyHtml(
   var BASE_URL = ${JSON.stringify(effectiveBase.href).replace(/</g, '\\u003c')};
   var ORIGIN = ${JSON.stringify(window.location.origin).replace(/</g, '\\u003c')};
   var PROXY_SESSION = ${JSON.stringify(proxySessionId).replace(/</g, '\\u003c')};
+  var PROXY_TOKEN = ${JSON.stringify(proxyToken).replace(/</g, '\\u003c')};
   var INITIAL_STORAGE = ${JSON.stringify({
     local: initialStorage.local || null,
     session: initialStorage.session || null,
@@ -640,6 +696,9 @@ function rewriteEpoxyHtml(
       if (PROXY_SESSION && outExisting.indexOf("ps=") === -1) {
         outExisting += (outExisting.indexOf("?") !== -1 ? "&" : "?") + "ps=" + encodeURIComponent(PROXY_SESSION);
       }
+      if (PROXY_TOKEN && outExisting.indexOf("pt=") === -1) {
+        outExisting += (outExisting.indexOf("?") !== -1 ? "&" : "?") + "pt=" + encodeURIComponent(PROXY_TOKEN);
+      }
       return outExisting;
     }
     try {
@@ -647,6 +706,7 @@ function rewriteEpoxyHtml(
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return u;
       var out = ORIGIN + "/api/proxy?url=" + encodeURIComponent(parsed.href);
       if (PROXY_SESSION) out += "&ps=" + encodeURIComponent(PROXY_SESSION);
+      if (PROXY_TOKEN) out += "&pt=" + encodeURIComponent(PROXY_TOKEN);
       if (isDownload) out += "&dl=1";
       if (includeRef) {
         try {
@@ -1003,7 +1063,7 @@ function rewriteEpoxyHtml(
       const idx = preservedScripts.length;
       const rewrittenAttrs = String(attrs || '').replace(
         /\b(src)=["']([^"']+)["']/gi,
-        (_a, attr, val) => `${attr}="${toSubresourceProxy(val, effectiveBase, proxySessionId)}"`,
+        (_a, attr, val) => `${attr}="${toSubresourceProxy(val, effectiveBase, proxySessionId, proxyToken)}"`,
       );
       const hasSrc = /\bsrc\s*=/i.test(String(attrs || ''));
       const typeMatch = String(attrs || '').match(/\btype\s*=\s*["']([^"']+)["']/i);
@@ -1026,17 +1086,17 @@ function rewriteEpoxyHtml(
     .replace(
       /<meta\b([^>]*http-equiv=["']refresh["'][^>]*content=["']\s*\d+\s*;\s*url=)([^"']+)(["'][^>]*)>/gi,
       (_m, pre, targetUrl, post) =>
-        `<meta${pre}${toSubresourceProxy(targetUrl, effectiveBase, proxySessionId)}${post}>`,
+        `<meta${pre}${toSubresourceProxy(targetUrl, effectiveBase, proxySessionId, proxyToken)}${post}>`,
     )
     .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, open, css, close) => {
       const rewrittenCss = String(css).replace(
         /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi,
-        (_u, q, assetUrl) => `url(${q}${toSubresourceProxy(assetUrl, effectiveBase, proxySessionId)}${q})`,
+        (_u, q, assetUrl) => `url(${q}${toSubresourceProxy(assetUrl, effectiveBase, proxySessionId, proxyToken)}${q})`,
       );
       return `${open}${rewrittenCss}${close}`;
     })
     .replace(/\b(href|src|action|poster|data-src)=["']([^"']+)["']/gi, (_m, attr, val) => {
-      const next = toSubresourceProxy(val, effectiveBase, proxySessionId);
+      const next = toSubresourceProxy(val, effectiveBase, proxySessionId, proxyToken);
       return `${attr}="${next}"`;
     })
     .replace(/\bsrcset=["']([^"']+)["']/gi, (_m, val) => {
@@ -1045,7 +1105,7 @@ function rewriteEpoxyHtml(
         .map((part) => {
           const pieces = part.trim().split(/\s+/);
           if (!pieces[0]) return part;
-          pieces[0] = toSubresourceProxy(pieces[0], effectiveBase, proxySessionId);
+          pieces[0] = toSubresourceProxy(pieces[0], effectiveBase, proxySessionId, proxyToken);
           return pieces.join(' ');
         })
         .join(', ');
@@ -1080,19 +1140,48 @@ export async function loadUrlViaProxy(
   const method = reqOpts.method || 'GET';
   const proxySessionId = reqOpts.proxySessionId || '';
   const psParam = proxySessionId ? `&ps=${encodeURIComponent(proxySessionId)}` : '';
-  const httpFallbackSrc = `/api/proxy?url=${encodeURIComponent(targetUrl)}${psParam}`;
+  const info = await getProxyServerInfo(!cachedServerInfo?.proxyToken);
+  const activeToken = info.proxyToken || '';
+
+  const buildHttpProxyUrl = (token: string) => {
+    const ptParam = token ? `&pt=${encodeURIComponent(token)}` : '';
+    return `/api/proxy?url=${encodeURIComponent(targetUrl)}${psParam}${ptParam}`;
+  };
 
   const executeHttpFallback = async (
     fallbackReason?: string,
   ): Promise<ProxyLoadResult> => {
+    let latestInfo = info;
+    if (!latestInfo.proxyToken) {
+      latestInfo = await getProxyServerInfo(true);
+    }
+    if (latestInfo.serverEnabled === false) {
+      throw new Error(
+        'Server HTTP proxy is paused to protect deployment capacity. Switch Proxy Mode to Epoxy TLS (Wisp) in Settings.',
+      );
+    }
+    if (latestInfo.accessCodeRequired && !latestInfo.unlocked) {
+      throw new Error(
+        'Server proxy access code required. Unlock it in Settings → Web Proxy & Epoxy TLS.',
+      );
+    }
+    const token = latestInfo.proxyToken || '';
+    const httpSrc = buildHttpProxyUrl(token);
+
     if (method === 'POST') {
-      const resp = await fetch(httpFallbackSrc, {
+      const resp = await fetch(httpSrc, {
         method: 'POST',
         headers: {
           'content-type': reqOpts.contentType || 'application/x-www-form-urlencoded',
+          ...(token ? { 'x-vesper-proxy-token': token } : {}),
         },
         body: reqOpts.body || '',
       });
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!resp.ok && ct.includes('application/json')) {
+        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || `Proxy returned HTTP ${resp.status}`);
+      }
       const finalUrl = resp.headers.get('x-vesper-proxied-url') || targetUrl;
       const html = await resp.text();
       return {
@@ -1106,7 +1195,7 @@ export async function loadUrlViaProxy(
       transport: 'http-proxy',
       fallbackReason,
       finalUrl: targetUrl,
-      iframeSrc: httpFallbackSrc,
+      iframeSrc: httpSrc,
     };
   };
 
@@ -1114,7 +1203,6 @@ export async function loadUrlViaProxy(
     return await executeHttpFallback();
   }
 
-  const info = await getProxyServerInfo();
   const wispUrl = resolveWispUrl(settings.wispUrl, info);
   let fallbackReason: string | undefined;
 
@@ -1248,6 +1336,7 @@ export async function loadUrlViaProxy(
           currentUrl,
           proxySessionId,
           reqOpts.initialStorage,
+          activeToken,
         );
         return {
           transport: 'epoxy-tls',
@@ -1259,11 +1348,12 @@ export async function loadUrlViaProxy(
       }
     }
 
+    const ptSuffix = activeToken ? `&pt=${encodeURIComponent(activeToken)}` : '';
     return {
       transport: 'epoxy-tls',
       wispEndpoint: wispUrl,
       finalUrl: currentUrl.href,
-      iframeSrc: `/api/proxy?url=${encodeURIComponent(currentUrl.href)}${psParam}`,
+      iframeSrc: `/api/proxy?url=${encodeURIComponent(currentUrl.href)}${psParam}${ptSuffix}`,
     };
   } catch (err) {
     epoxyClients.delete(wispUrl);

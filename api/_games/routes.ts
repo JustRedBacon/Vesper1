@@ -26,6 +26,21 @@ import {
   getMimeType,
   streamUpstream,
 } from "./upstream.ts";
+import {
+  checkEndpointRateLimit,
+  getClientIp,
+  getOwnHosts,
+  isAutomatedBotRequest,
+  isDisallowedOriginOrHotlink,
+  readUpstreamBufferWithLimit,
+} from "../_proxyGuard.ts";
+
+const GAME_ICON_CACHE = new Map<
+  string,
+  { buf: Buffer | null; contentType: string; at: number }
+>();
+const GAME_ICON_CACHE_TTL_MS = 30 * 60 * 1000;
+const GAME_ICON_CACHE_MAX = 300;
 
 async function serveRepoProxyAsset(
   repoSlug: string,
@@ -105,6 +120,20 @@ export function registerGameRoutes(
 
   // Real web-searched game icon/cover lookup (non-AI) for games without a repo thumbnail
   app.get("/api/game-icon", async (req: Request, res: Response) => {
+    const ownHosts = getOwnHosts(req);
+    if (
+      isAutomatedBotRequest(req) ||
+      isDisallowedOriginOrHotlink(req, ownHosts, { allowNullOrigin: true })
+    ) {
+      return res.status(403).end();
+    }
+    const ip = getClientIp(req);
+    const rate = checkEndpointRateLimit("game-icon", ip, 60, 60_000);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).end();
+    }
+
     const rawQuery = typeof req.query.q === "string" ? req.query.q : "";
     const cleanQuery = rawQuery
       .replace(/[^\p{L}\p{N}\s:&'!-]/gu, " ")
@@ -116,42 +145,82 @@ export function registerGameRoutes(
       return res.status(400).json({ error: "Missing game title query" });
     }
 
+    const cacheKey = cleanQuery.toLowerCase();
+    const cached = GAME_ICON_CACHE.get(cacheKey);
+    if (cached && Date.now() - cached.at < GAME_ICON_CACHE_TTL_MS) {
+      if (!cached.buf) return res.status(404).end();
+      res.setHeader("Content-Type", cached.contentType);
+      res.setHeader(
+        "Cache-Control",
+        "public, max-age=604800, s-maxage=604800, stale-while-revalidate=86400",
+      );
+      return res.status(200).send(cached.buf);
+    }
+
     const searchPhrase = `${cleanQuery} game icon cover`;
     const candidates = [
       `https://tse1.mm.bing.net/th?q=${encodeURIComponent(searchPhrase)}&w=480&h=300&c=7&rs=1&p=0&dpr=1&pid=1.7&mkt=en-US&adlt=strict`,
       `https://tse2.mm.bing.net/th?q=${encodeURIComponent(`${cleanQuery} video game`)}&w=480&h=300&c=7&rs=1&p=0&dpr=1&pid=1.7&mkt=en-US&adlt=strict`,
     ];
 
-    for (const url of candidates) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 7_000);
-      try {
-        const upstream = await fetch(url, {
-          signal: controller.signal,
-          headers: {
-            "User-Agent":
-              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-          },
-        });
-        clearTimeout(timer);
-        if (!upstream.ok) continue;
-        const ct = upstream.headers.get("content-type") || "";
-        if (!ct.startsWith("image/")) continue;
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        if (buf.length < 400) continue;
-        res.setHeader("Content-Type", ct);
-        res.setHeader(
-          "Cache-Control",
-          "public, max-age=604800, s-maxage=604800, stale-while-revalidate=86400",
-        );
-        return res.status(200).send(buf);
-      } catch {
-        clearTimeout(timer);
-      }
-    }
+    const onClose = () => {
+      // Aborted by individual request controller inside loop
+    };
+    res.on("close", onClose);
 
-    return res.status(404).end();
+    try {
+      for (const url of candidates) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 7_000);
+        const abortCurrent = () => controller.abort();
+        res.on("close", abortCurrent);
+        try {
+          const upstream = await fetch(url, {
+            signal: controller.signal,
+            headers: {
+              "User-Agent":
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+              Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            },
+          });
+          clearTimeout(timer);
+          if (!upstream.ok) continue;
+          const ct = upstream.headers.get("content-type") || "";
+          if (!ct.startsWith("image/")) continue;
+          const { buffer: buf, exceeded } = await readUpstreamBufferWithLimit(
+            upstream,
+            750_000,
+          );
+          if (exceeded || buf.length < 400) continue;
+
+          if (GAME_ICON_CACHE.size >= GAME_ICON_CACHE_MAX) {
+            const oldest = GAME_ICON_CACHE.keys().next().value;
+            if (oldest) GAME_ICON_CACHE.delete(oldest);
+          }
+          GAME_ICON_CACHE.set(cacheKey, { buf, contentType: ct, at: Date.now() });
+
+          res.setHeader("Content-Type", ct);
+          res.setHeader(
+            "Cache-Control",
+            "public, max-age=604800, s-maxage=604800, stale-while-revalidate=86400",
+          );
+          return res.status(200).send(buf);
+        } catch {
+          clearTimeout(timer);
+        } finally {
+          res.off("close", abortCurrent);
+        }
+      }
+
+      if (GAME_ICON_CACHE.size >= GAME_ICON_CACHE_MAX) {
+        const oldest = GAME_ICON_CACHE.keys().next().value;
+        if (oldest) GAME_ICON_CACHE.delete(oldest);
+      }
+      GAME_ICON_CACHE.set(cacheKey, { buf: null, contentType: "", at: Date.now() });
+      return res.status(404).end();
+    } finally {
+      res.off("close", onClose);
+    }
   });
 
   app.get("/api/games", async (req: Request, res: Response) => {
@@ -225,6 +294,41 @@ export function registerGameRoutes(
     const plays = recordGamePlay(slug);
     res.json({ slug, plays });
   });
+
+  // Guard game asset CDN proxy routes against external hotlinking and scraper floods
+  const guardGameCdnProxy = (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    const ownHosts = getOwnHosts(req);
+    if (
+      isAutomatedBotRequest(req) ||
+      isDisallowedOriginOrHotlink(req, ownHosts, { allowNullOrigin: true })
+    ) {
+      return res.status(403).end();
+    }
+    const ip = getClientIp(req);
+    const rate = checkEndpointRateLimit("game-cdn", ip, 450, 60_000);
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).json({ error: "Too many asset requests." });
+    }
+    return next();
+  };
+
+  app.use(
+    [
+      "/_assets_cdn",
+      "/_gn_covers",
+      "/_gn_assets",
+      "/_gn_html",
+      "/_seraph",
+      "/_tglsc",
+      "/_chilibowl",
+      "/_flash",
+      "/_ellieeet",
+      "/misc",
+    ],
+    guardGameCdnProxy,
+  );
 
   // Same-origin Game Assets CDN Proxy
   app.use(

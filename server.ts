@@ -216,10 +216,40 @@ async function startLocalServer() {
   const chatWss = setupChatWebSocket(server);
   const playablesWss = setupPlayablesWebSocket();
 
+  const activeWispByIp = new Map<string, number>();
+  const MAX_WISP_CONNS_PER_IP = 8;
+
   // Tunnel MercuryWorkshop epoxy-tls streams over Wisp, Chat over /ws/chat, Playables over /ws/playables
   server.on("upgrade", (req, socket, head) => {
     const reqUrl = req.url || "";
     if (reqUrl.startsWith("/wisp/")) {
+      const origin = String(req.headers.origin || "").trim();
+      const host = String(req.headers.host || "").trim().toLowerCase();
+      if (origin && origin !== "null" && host) {
+        try {
+          if (new URL(origin).host.toLowerCase() !== host) {
+            socket.destroy();
+            return;
+          }
+        } catch {
+          socket.destroy();
+          return;
+        }
+      }
+      const rawIp = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown")
+        .split(",")[0]
+        .trim();
+      const count = activeWispByIp.get(rawIp) || 0;
+      if (count >= MAX_WISP_CONNS_PER_IP) {
+        socket.destroy();
+        return;
+      }
+      activeWispByIp.set(rawIp, count + 1);
+      socket.once("close", () => {
+        const current = activeWispByIp.get(rawIp) || 0;
+        if (current <= 1) activeWispByIp.delete(rawIp);
+        else activeWispByIp.set(rawIp, current - 1);
+      });
       wisp.routeRequest(req, socket, head);
       return;
     }

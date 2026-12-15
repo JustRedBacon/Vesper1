@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import { Transform } from "node:stream";
 import type { Request, Response } from "express";
-import { IS_VERCEL } from "./_games/upstream.ts";
+
+const IS_VERCEL = Boolean(process.env.VERCEL);
 
 const RAW_CONFIGURED_SECRET = String(
   process.env.PROXY_ACCESS_SECRET || process.env.SESSION_SECRET || "",
